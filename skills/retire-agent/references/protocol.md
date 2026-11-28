@@ -220,7 +220,10 @@ original tty with its holder still alive, and `pane_dead=1`. This works when
 tmux omits `pane_pid` after death. A live wrapper shell leaves exit pending.
 The helper releases the descriptor after publication, a proven send deferral,
 or loss of the state, pane, tty or server. It also releases the descriptor if
-the controller exits before recording an exit attempt.
+the controller exits before recording an exit attempt. It probes tmux at
+five-second intervals, stops after three consecutive probe failures, and
+expires 40 minutes after startup. That covers the maximum 30-minute exit
+wait plus time for exit transport and publication.
 
 Codex's notice block is
 `Token usage: ...`, `To continue this session, run:`, then `codex resume UUID`.

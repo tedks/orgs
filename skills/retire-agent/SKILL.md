@@ -215,6 +215,13 @@ Run `scripts/retire.sh %PANE --resume STATE` once. It re-verifies the published
 handoff and current exit evidence through observation before publishing the
 retired receipt.
 
+The transaction's helper holds the terminal for at most 40 minutes from
+startup. This covers the maximum 30-minute wait and leaves time for exit
+transport and publication. It releases the descriptor after publication,
+a proven deferral, a controller exit before any attempt was recorded, loss
+of the state or pane identity, or three consecutive failed tmux probes.
+An expired holder leaves the transaction pending.
+
 A legacy state has no `model` baseline. To recover it with a Claude model
 notice, first confirm the pane and tty proof above. Check the launcher record
 and start command to establish that this pane was created for the lane and

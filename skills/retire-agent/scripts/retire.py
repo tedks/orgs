@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -58,6 +59,8 @@ _CLAUDE_MODEL_OPTION = r'--model (?!' + _SESSION_UUID + r' )[A-Za-z0-9][A-Za-z0-
 _CLAUDE_EXIT_HEADER = r'^\x1b\[2mResume this session with:[ \t]*\n'
 _TMUX_DEAD_PANE_FORMAT = '#{pane_dead}|#{pane_dead_status}|#{pane_width}|#{t:pane_dead_time}'
 _TMUX_DEAD_PANE_PREFIX = 'Pane is dead (status 0, '
+_PTY_HOLD_SECONDS = 2400
+_PTY_PROBE_INTERVAL = 5
 
 
 class Stop(Exception):
@@ -254,6 +257,7 @@ def verify_pty_device(anchor, device, pane_dead):
 
 def hold_exit_pty(path, fd, controller_pid):
     """Inherit one open slave PTY. No reads or writes through that descriptor."""
+    signal.alarm(_PTY_HOLD_SECONDS)
     deadline = time.monotonic() + 3
     while True:
         state = state_record(path.read_text())
@@ -266,17 +270,30 @@ def hold_exit_pty(path, fd, controller_pid):
     anchor = state['pane_anchor']
     if pty_descriptor(os.fstat(fd)) != hold['device']:
         return
+    next_probe = 0
+    failures = 0
     while True:
         current = state_record(path.read_text())
         if current.get('exit_pty') != hold or current.get('exit', {}).get('status') == 'deferred':
             return
         if 'exit' not in current and os.getppid() != controller_pid:
             return
-        pane = pane_observation(['tmux', '-S', state['socket']], state['pane'])
-        if (pane['pane_tty'] != anchor['tty'] or pane['pid'] != str(anchor['server']['pid'])
-                or pane['start_time'] != anchor['server_started']):
-            return
-        time.sleep(.5)
+        if time.monotonic() >= next_probe:
+            try:
+                pane = pane_observation(['tmux', '-S', state['socket']], state['pane'])
+            except PaneAbsent:
+                return
+            except (Stop, OSError, subprocess.SubprocessError):
+                failures += 1
+                if failures >= 3:
+                    return
+            else:
+                failures = 0
+                if (pane['pane_tty'] != anchor['tty'] or pane['pid'] != str(anchor['server']['pid'])
+                        or pane['start_time'] != anchor['server_started']):
+                    return
+            next_probe = time.monotonic() + _PTY_PROBE_INTERVAL
+        time.sleep(1)
 
 
 def proc(pid):
