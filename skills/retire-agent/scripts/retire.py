@@ -258,14 +258,16 @@ def verify_pty_device(anchor, device, pane_dead):
 def hold_exit_pty(path, fd, controller_pid):
     """Inherit one open slave PTY. No reads or writes through that descriptor."""
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.alarm(_PTY_HOLD_SECONDS)
-    deadline = time.monotonic() + 3
+    expires_at = time.monotonic() + _PTY_HOLD_SECONDS
+    registration_deadline = min(expires_at, time.monotonic() + 3)
     while True:
         state = state_record(path.read_text())
         hold = state.get('exit_pty', {})
         if hold.get('process', {}).get('pid') == os.getpid():
             break
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= registration_deadline:
             return
         time.sleep(.05)
     anchor = state['pane_anchor']
@@ -273,7 +275,7 @@ def hold_exit_pty(path, fd, controller_pid):
         return
     next_probe = 0
     failures = 0
-    while True:
+    while time.monotonic() < expires_at:
         current = state_record(path.read_text())
         if current.get('exit_pty') != hold or current.get('exit', {}).get('status') == 'deferred':
             return

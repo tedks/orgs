@@ -1583,6 +1583,44 @@ class Tests(unittest.TestCase):
         receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
         self.assertEqual(receipt['status'], 'handoff-verified')
 
+    def assert_holder_expires_with_inherited_blocked_alarm(self, *, suppress_alarm=False):
+        before = '                                      pass_fds=(fd,), start_new_session=True,'
+        entry = self.instrument(before, before + '\n'
+                                '                                      preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}),')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = '    signal.signal(signal.SIGALRM, signal.SIG_DFL)'
+            entry = self.instrument(before, '    inherited_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())\n' + before)
+        bound = 4
+        observation = self.directory / 'holder-alarm.json'
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = '    signal.alarm(_PTY_HOLD_SECONDS)'
+            after = (f'    _PTY_HOLD_SECONDS = {bound}\n'
+                     '    current_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())\n'
+                     f'    Path({str(observation)!r}).write_text(json.dumps([time.monotonic(),\n'
+                     '        signal.SIGALRM in inherited_mask, signal.SIGALRM in current_mask]))\n')
+            entry = self.instrument(before, after if suppress_alarm else after + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            path, state = self.pending_fresh_exit_notice()
+        started, inherited_blocked, still_blocked = json.loads(observation.read_text())
+        self.assertTrue(inherited_blocked)
+        self.assertFalse(still_blocked)
+        holder = state['exit_pty']['process']
+        descriptor = Path(f"/proc/{holder['pid']}/fd/{state['exit_pty']['fd']}")
+        self.assertEqual(process_token(holder['pid']), holder)
+        self.assertTrue(descriptor.is_symlink())
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertFalse(descriptor.is_symlink())
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, bound - .05)
+        self.assertLess(elapsed, bound + 1.5)
+        self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+
+    def test_holder_expiry_unblocks_inherited_alarm(self):
+        self.assert_holder_expires_with_inherited_blocked_alarm()
+
+    def test_holder_expiry_uses_monotonic_deadline_without_alarm(self):
+        self.assert_holder_expires_with_inherited_blocked_alarm(suppress_alarm=True)
+
     @contextmanager
     def pause_pty_holder(self, state):
         # A descheduled holder keeps its descriptor open during the control action.
