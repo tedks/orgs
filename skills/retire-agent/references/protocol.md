@@ -269,8 +269,11 @@ this threat model. A pane can respawn on the same tty number in another devpts
 filesystem, then the original mount can be restored before verification.
 This limit is tracked in `retire-authenticated-exit-witness-20261128`.
 
-An older transaction with neither a pane anchor nor a tty hold can use the
-original proof if the retained dead pane reports the pinned root PID. A
+Before the exit request, an older transaction with neither a pane anchor nor
+a tty hold can record a live anchor when the pinned harness also identifies
+the pane root by PID, start time and boot ID. Once an exit is recorded, an
+older transaction without an anchor or hold can use the original proof if the
+retained dead pane reports the pinned root PID. A
 missing PID, incomplete or expired tty proof, or collected pane leaves the
 receipt pending. Preserve the verified shard, pending receipt, and private
 state for controller follow-up.

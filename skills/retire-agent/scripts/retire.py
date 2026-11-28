@@ -450,6 +450,21 @@ class Retirement:
     def uses_legacy_pane_identity(self):
         return 'pane_anchor' not in self.state and 'exit_pty' not in self.state
 
+    def pin_legacy_live_pane(self):
+        socket, anchor = self.pin_live_pane()
+        identity = self.state['identity']
+        root = anchor['root']
+        # The earlier state pinned the harness start, but only the PID of a
+        # separate wrapper root. Only the harness itself can supply both pins.
+        if (socket != self.state['socket'] or str(root['pid']) != identity['pane_pid']
+                or any(identity['process'][key] != value for key, value in root.items())):
+            raise Stop('legacy pre-exit pane root or socket identity changed or incomplete')
+        self.verify_identity()
+        if self.pin_live_pane() != (socket, anchor):
+            raise Stop('live pane root or server identity changed')
+        self.state['pane_anchor'] = anchor
+        self.persist()
+
     def exit_pane(self):
         if self.uses_legacy_pane_identity():
             pane = pane_observation(self.tmux, self.args.pane)
@@ -1166,6 +1181,8 @@ class Retirement:
             attempt = self.state.get(phase, {})
             if attempt.get('status') != 'deferred' or attempt.get('paste_attempted', True):
                 raise Stop('retry is allowed only for proven no-paste deferral')
+            if phase == 'exit' and self.uses_legacy_pane_identity():
+                raise Stop('handoff pending trustworthy pre-exit pane identity')
             if phase == 'exit' and self.ended():
                 raise Stop('original process already ended; no retry into shell/replacement')
             del self.state[phase]
@@ -1281,6 +1298,8 @@ class Retirement:
         if not self.state.get('exit'):
             if record['status'] == 'retired':
                 raise Stop('published retirement lacks a recorded exit request')
+            if self.uses_legacy_pane_identity():
+                self.pin_legacy_live_pane()
             if self.ended():
                 raise Stop('handoff verified; original ended before exit request, fresh notice unavailable')
             self.verify_native_session(session_id)

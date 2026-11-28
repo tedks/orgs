@@ -1428,6 +1428,64 @@ class Tests(unittest.TestCase):
         self.assertEqual(receipt['status'], 'pending-exit')
         self.assertEqual(self.observed()['exit_enters'], 1)
 
+    def legacy_pre_exit_state(self):
+        before = '            self.start_exit_pty_hold()'
+        entry = self.instrument(before, '            raise Stop("fixture stopped before exit")\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            stopped = self.invoke()
+        self.assertEqual(stopped.returncode, 2, stopped.stderr)
+        self.assertIn('fixture stopped before exit', stopped.stderr)
+        path, state = self.state()
+        self.assertIn('handoff_receipt', state)
+        self.assertNotIn('exit', state)
+        self.assertNotIn('exit_pty', state)
+        anchor = state.pop('pane_anchor')
+        path.write_text(json.dumps(state))
+        return path, state, anchor
+
+    def test_legacy_pre_exit_resume_pins_original_live_root(self):
+        self.actor()
+        path, state, anchor = self.legacy_pre_exit_state()
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.state()[1]['pane_anchor'], anchor)
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'retired')
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def test_legacy_pre_exit_resume_refuses_changed_pane_root(self):
+        self.actor()
+        path, state, _ = self.legacy_pre_exit_state()
+        self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane, 'exec sleep 30')
+        replacement = self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_pid}')
+        self.assertNotEqual(replacement, state['identity']['pane_pid'])
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('legacy pre-exit pane root or socket identity changed or incomplete', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def test_legacy_pre_exit_resume_requires_recorded_pane_root_start(self):
+        self.actor(retain_dead=False)
+        path, state, anchor = self.legacy_pre_exit_state()
+        self.assertNotEqual(state['identity']['process']['pid'], anchor['root']['pid'])
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('legacy pre-exit pane root or socket identity changed or incomplete', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def test_legacy_deferred_exit_cannot_acquire_a_new_anchor(self):
+        self.actor()
+        path, state, _ = self.legacy_pre_exit_state()
+        state['exit'] = {'status': 'deferred', 'paste_attempted': False}
+        path.write_text(json.dumps(state))
+        resumed = self.invoke('--resume', str(path), '--retry-deferred', 'exit')
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('trustworthy pre-exit pane identity', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
     def assert_reported_pane_root_mismatch(self, mode):
         path, state = self.pending_fresh_exit_notice(mode)
         before = '            return dict(zip(keys, values))'
