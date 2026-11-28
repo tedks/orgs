@@ -203,8 +203,8 @@ For an ordinary retirement, confirm these facts read-only before resuming.
   with actual input, a positive Enter count, and pre-request counts for the
   shard's session UUID. The request targeted the live pinned process, and
   all pinned original processes and the pane root have ended.
-- The state contains the pre-exit pane identity and tty holder record. On
-  the recorded server, the same pane is dead and its tty matches the held
+- For a state with a tty hold, verify the pre-exit pane identity and holder
+  record. On the recorded server, the same pane is dead and its tty matches the held
   descriptor. Its native notice names the immutable shard's UUID, and the
   count for that form exceeds its saved count. Claude's explicit-model
   notice requires Claude to be the pinned pane root and to be followed by
@@ -223,7 +223,8 @@ of the state or pane identity, or three consecutive failed tmux probes.
 An expired holder leaves the transaction pending.
 
 A legacy state has no `model` baseline. To recover it with a Claude model
-notice, first confirm the pane and tty proof above. Check the launcher record
+notice, first confirm the held tty proof or the older dead-pane PID proof.
+Check the launcher record
 and start command to establish that this pane was created for the lane and
 held only the pinned harness invocation. Its scrollback must hold exactly
 one notice for the session. Then run
