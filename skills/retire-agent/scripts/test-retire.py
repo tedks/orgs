@@ -2534,6 +2534,25 @@ class Tests(unittest.TestCase):
         self.assertFalse(Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         self.assertEqual(self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path)).returncode, 2)
 
+    def test_published_retirement_resumes_successor_without_tty_hold(self):
+        self.actor()
+        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        before = "        self.audit('original-exit-confirmed', exit_confirmed=True,"
+        entry = self.instrument(before, '        raise Stop("fixture stopped after publication")\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            stopped = self.invoke(*handoff)
+        self.assertEqual(stopped.returncode, 2, stopped.stderr)
+        self.assertIn('fixture stopped after publication', stopped.stderr)
+        path, state = self.state()
+        self.assertNotIn('exit_pty', state)
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'retired')
+        resumed = self.invoke(*handoff, '--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue((self.directory / 'spawn.json').exists())
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
     def test_no_successor_before_exit(self):
         self.actor('hold')
         result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))

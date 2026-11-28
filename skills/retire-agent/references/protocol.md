@@ -346,7 +346,9 @@ budget ends, continue with the same mode and target using
 Process exit has a separate fast poll. The shared sender has its own bounded
 waits. Exit may end the harness before a sender receipt; the original process
 end and fresh same-session native notice remain mandatory. Offer acceptance
-and DONE remain separate. An attempted successor launch is never automatically
+and DONE remain separate. A resumed handoff can continue from the verified
+published retired receipt after releasing its tty holder. An attempted
+successor launch is never automatically
 repeated, including after a crash or
 unconfirmed initial delivery. Inspect the launcher's pane/receipt before any
 deliberate operator recovery. There is no ambiguous-send override or manual

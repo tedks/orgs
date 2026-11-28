@@ -1245,6 +1245,15 @@ class Retirement:
         session_id = preserved.get('session_id')
         if not isinstance(session_id, str):
             raise Stop('handoff verified; missing native session identity')
+        if self.args.handoff and record['status'] == 'retired':
+            if (record.get('process_exit') != 'original-process-and-recorded-native-core-ended'
+                    or record.get('exit_notice_session') != session_id):
+                raise Stop('published retirement receipt lacks verified exit evidence')
+            self.state['status'] = 'retired'
+            self.state.pop('exit_pty', None)
+            self.persist()
+            self.finish_retirement(directory, event)
+            return
         if not self.state.get('exit'):
             if self.ended():
                 raise Stop('handoff verified; original ended before exit request, fresh notice unavailable')
@@ -1286,6 +1295,9 @@ class Retirement:
         self.state.pop('exit_pty', None)  # The helper releases its PTY after publication.
         self.persist()
         self.audit('original-exit-confirmed', exit_confirmed=True, shard_path=self.state['shard'])
+        self.finish_retirement(directory, event)
+
+    def finish_retirement(self, directory, event):
         if self.args.handoff:
             if self.state.get('spawn'):
                 raise Stop('successor already attempted; inspect launcher receipt, never respawn')
