@@ -71,6 +71,10 @@ class PaneAbsent(Stop):
     pass
 
 
+class PtyDeviceChanged(Stop):
+    pass
+
+
 @contextmanager
 def locked(path):
     with path.open('a') as handle:
@@ -248,11 +252,13 @@ def verify_pty_device(anchor, device, pane_dead):
     except FileNotFoundError:
         # Closing the master removes the slave name. The open descriptor
         # still reserves that number in this particular devpts filesystem.
-        if pane_dead != '1' or path.parent.stat().st_dev != device[0]:
+        if path.parent.stat().st_dev != device[0]:
+            raise PtyDeviceChanged('pinned pane tty device changed')
+        if pane_dead != '1':
             raise Stop('pinned pane tty device changed')
     else:
-        if pty_descriptor(current) != device:
-            raise Stop('pinned pane tty device changed')
+        if not stat.S_ISCHR(current.st_mode) or pty_descriptor(current) != device:
+            raise PtyDeviceChanged('pinned pane tty device changed')
 
 
 def hold_exit_pty(path, fd, controller_pid):
@@ -284,7 +290,11 @@ def hold_exit_pty(path, fd, controller_pid):
         if time.monotonic() >= next_probe:
             try:
                 pane = pane_observation(['tmux', '-S', state['socket']], state['pane'])
-            except PaneAbsent:
+                if (pane['pane_tty'] != anchor['tty'] or pane['pid'] != str(anchor['server']['pid'])
+                        or pane['start_time'] != anchor['server_started']):
+                    return
+                verify_pty_device(anchor, hold['device'], pane['pane_dead'])
+            except (PaneAbsent, PtyDeviceChanged):
                 return
             except (Stop, OSError, subprocess.SubprocessError):
                 failures += 1
@@ -292,9 +302,6 @@ def hold_exit_pty(path, fd, controller_pid):
                     return
             else:
                 failures = 0
-                if (pane['pane_tty'] != anchor['tty'] or pane['pid'] != str(anchor['server']['pid'])
-                        or pane['start_time'] != anchor['server_started']):
-                    return
             next_probe = time.monotonic() + _PTY_PROBE_INTERVAL
         time.sleep(1)
 

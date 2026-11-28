@@ -1621,6 +1621,46 @@ class Tests(unittest.TestCase):
     def test_holder_expiry_uses_monotonic_deadline_without_alarm(self):
         self.assert_holder_expires_with_inherited_blocked_alarm(suppress_alarm=True)
 
+    def holder_device_probe_pending(self, fault, fault_source):
+        before = '_PTY_PROBE_INTERVAL = 5'
+        entry = self.instrument(before, '_PTY_PROBE_INTERVAL = 1')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = 'def verify_pty_device(anchor, device, pane_dead):'
+            entry = self.instrument(before, before + '\n'
+                                    '    if sys.argv[1] == "--hold-exit-pty" and pane_dead == "1":\n'
+                                    f'        if Path({str(fault)!r}).exists():\n' + fault_source)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            return self.pending_fresh_exit_notice()
+
+    def test_holder_releases_on_confirmed_device_mismatch(self):
+        fault = self.directory / 'holder-device-mismatch'
+        path, state = self.holder_device_probe_pending(fault, '            device = [device[0] + 1, *device[1:]]')
+        holder = state['exit_pty']['process']
+        descriptor = Path(f"/proc/{holder['pid']}/fd/{state['exit_pty']['fd']}")
+        self.assertEqual(process_token(holder['pid']), holder)
+        self.assertTrue(descriptor.is_symlink())
+        fault.touch()
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertFalse(descriptor.is_symlink())
+        self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+
+    def test_holder_retries_transient_device_probe_failure(self):
+        fault = self.directory / 'holder-device-transient'
+        failed = self.directory / 'holder-device-failed'
+        retried = self.directory / 'holder-device-retried'
+        path, state = self.holder_device_probe_pending(
+            fault, f'            if not Path({str(failed)!r}).exists():\n'
+            f'                Path({str(failed)!r}).touch()\n'
+            '                raise PermissionError("fixture transient device probe")\n'
+            f'            Path({str(retried)!r}).touch()')
+        holder = state['exit_pty']['process']
+        fault.touch()
+        self.wait_for(retried.exists)
+        self.assertEqual(process_token(holder['pid']), holder)
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
     @contextmanager
     def pause_pty_holder(self, state):
         # A descheduled holder keeps its descriptor open during the control action.
