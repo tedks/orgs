@@ -1505,7 +1505,8 @@ class Tests(unittest.TestCase):
         self.wait_for(lambda: process_token(holder['pid']) != holder)
         self.assertEqual(state['exit']['status'], 'deferred')
         self.assertFalse(state['exit']['input_attempted'])
-        self.assertEqual(self.observed()['exit_enters'], 0)
+        self.assertEqual(state['exit']['enters'], 0)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
         receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
         self.assertEqual(receipt['status'], 'pending-exit')
 
@@ -1520,7 +1521,7 @@ class Tests(unittest.TestCase):
         holder = state['exit_pty']['process']
         self.wait_for(lambda: process_token(holder['pid']) != holder)
         self.assertNotIn('exit', state)
-        self.assertEqual(self.observed()['exit_enters'], 0)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
         receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
         self.assertEqual(receipt['status'], 'handoff-verified')
 

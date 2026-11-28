@@ -257,6 +257,7 @@ def verify_pty_device(anchor, device, pane_dead):
 
 def hold_exit_pty(path, fd, controller_pid):
     """Inherit one open slave PTY. No reads or writes through that descriptor."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.alarm(_PTY_HOLD_SECONDS)
     deadline = time.monotonic() + 3
     while True:
