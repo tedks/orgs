@@ -1448,6 +1448,82 @@ class Tests(unittest.TestCase):
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
             self.assert_pending_exit_resume(path, state, 'pinned pane tty device changed')
 
+    def test_killed_holder_refuses_dead_respawn_with_reused_tty(self):
+        path, state = self.pending_fresh_exit_notice()
+        holder = state['exit_pty']['process']
+        pin = os.pidfd_open(holder['pid'])
+        try:
+            self.assertEqual(process_token(holder['pid']), holder)
+            signal.pidfd_send_signal(pin, signal.SIGTERM)
+            self.wait_for(lambda: process_token(holder['pid']) != holder)
+        finally:
+            os.close(pin)
+        notice = CLAUDE_MODEL_NOTICE_HEADER + '\n' + CLAUDE_MODEL_NOTICE_COMMAND + '\x1b[0m\n'
+        reserved = []
+        try:
+            for _ in range(20):
+                self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane,
+                             'sleep .4; printf %s ' + shlex.quote(notice))
+                tty = self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_tty}')
+                if tty == state['pane_anchor']['tty']:
+                    break
+                # Keep any earlier free slot occupied while retrying allocation.
+                reserved.append(os.open(tty, os.O_RDONLY | os.O_NOCTTY))
+                time.sleep(.05)
+            self.assertEqual(tty, state['pane_anchor']['tty'])
+            self.wait_for(lambda: self.command(*self.tmux, 'display-message', '-p',
+                                              '-t', self.pane, '#{pane_dead}') == '1')
+            self.assertIn(CLAUDE_MODEL_NOTICE_COMMAND, self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+            self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+        finally:
+            for fd in reserved:
+                os.close(fd)
+
+    def test_replaced_holder_identity_stays_pending(self):
+        path, state = self.pending_fresh_exit_notice()
+        with self.pause_pty_holder(state):
+            changed = json.loads(path.read_text())
+            pin = changed['exit_pty']['process']
+            pin['start'] = str(int(pin['start']) + 1)
+            path.write_text(json.dumps(changed))
+            self.assert_pending_exit_resume(path, state, 'pinned process PID was reused')
+
+    def test_holder_boot_mismatch_stays_pending(self):
+        path, state = self.pending_fresh_exit_notice()
+        with self.pause_pty_holder(state):
+            changed = json.loads(path.read_text())
+            changed['exit_pty']['process']['boot'] = 'different-boot'
+            path.write_text(json.dumps(changed))
+            self.assert_pending_exit_resume(path, state, 'pinned process boot changed')
+
+    def test_holder_releases_on_proven_exit_deferral(self):
+        self.actor('claude-exit-draft')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        state = self.state()[1]
+        holder = state['exit_pty']['process']
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertEqual(state['exit']['status'], 'deferred')
+        self.assertFalse(state['exit']['input_attempted'])
+        self.assertEqual(self.observed()['exit_enters'], 0)
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'pending-exit')
+
+    def test_holder_releases_when_controller_dies_before_exit_attempt(self):
+        self.actor()
+        before = "            try:\n                self.send('exit',"
+        entry = self.instrument(before, '            os._exit(3)\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        state = self.state()[1]
+        holder = state['exit_pty']['process']
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertNotIn('exit', state)
+        self.assertEqual(self.observed()['exit_enters'], 0)
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'handoff-verified')
+
     @contextmanager
     def pause_pty_holder(self, state):
         # A descheduled holder keeps its descriptor open during the control action.
