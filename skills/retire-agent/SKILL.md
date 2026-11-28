@@ -236,12 +236,12 @@ Claude can clear the screen at exit and leave just the final notice. If the
 saved model count included a quoted model block that vanished, the single
 genuine notice can leave the count unchanged. The receipt stays pending.
 
-If an older version went pending on tmux 3.8 after sending exit and the state
-lacks the pre-exit pane or tty proof, keep the transaction pending and record
-the missing evidence in the private controller record. Preserve the published
-shard, pending receipt, and private state. The shard's verified resume command
-remains available to recover work. The same procedure applies if the pane or
-its tty holder has already gone.
+States written before the pane and tty proof was introduced can use the
+original verification when the retained dead pane still reports the pinned
+root PID. If tmux reports an empty PID, or the pane or a recorded tty holder
+is gone, preserve the published shard, pending receipt, and private state.
+Record the missing evidence in the controller record. The shard's verified
+resume command remains available to recover work.
 
 ## Repair verification
 

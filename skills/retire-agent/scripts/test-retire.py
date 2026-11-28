@@ -1351,8 +1351,27 @@ class Tests(unittest.TestCase):
         path, pending, receipt_path = self.claude_model_exit_cleared_quote_pending()
         # Store the pre-change representation of the same captured baseline.
         pending['exit_notice'] = {'session_id': FIXTURE_SESSION, 'before': pending['exit_notice']['plain']}
+        del pending['pane_anchor']
+        holder = pending.pop('exit_pty')['process']
         path.write_text(json.dumps(pending))
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
         return path, pending, receipt_path
+
+    def invoke_legacy_claude_resume(self, path, state, *options):
+        # Exercise the old PID format on both servers, preserving it if present.
+        pane_root = str(state['identity']['process']['pid'])
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            index = keys.index("pane_pid")\n'
+                                f'            values[index] = values[index] or {pane_root!r}\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            return self.invoke('--resume', str(path), *options)
+
+    def test_legacy_exit_without_reported_pid_stays_pending(self):
+        path, pending, _ = self.legacy_claude_model_exit_pending()
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            values[keys.index("pane_pid")] = ""\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, pending, 'legacy exit pending original pane PID')
 
     def test_legacy_claude_model_exit_resume_requires_attestation(self):
         path, pending, receipt_path = self.legacy_claude_model_exit_pending()
@@ -1362,7 +1381,7 @@ class Tests(unittest.TestCase):
                 if previously_attested:
                     pending['attested_single_harness_pane'] = True
                     path.write_text(json.dumps(pending))
-                resumed = self.invoke('--resume', str(path))
+                resumed = self.invoke_legacy_claude_resume(path, pending)
                 self.assertEqual(resumed.returncode, 2, resumed.stderr)
                 self.assertIn(ATTEST_SINGLE_HARNESS_PANE, resumed.stderr)
                 self.assertIn('SKILL.md recovery section', resumed.stderr)
@@ -1374,7 +1393,7 @@ class Tests(unittest.TestCase):
 
     def test_stuck_claude_model_exit_recovers_with_attested_resume(self):
         path, pending, receipt_path = self.legacy_claude_model_exit_pending()
-        resumed = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        resumed = self.invoke_legacy_claude_resume(path, pending, ATTEST_SINGLE_HARNESS_PANE)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         state = self.state()[1]
         self.assertEqual(state['status'], 'retired')
@@ -1388,8 +1407,6 @@ class Tests(unittest.TestCase):
         self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
         self.assertIn('single-harness-pane-attested', [row['action'] for row in ledger])
         self.assertEqual(self.observed()['exit_enters'], 1)
-        holder = pending['exit_pty']['process']
-        self.wait_for(lambda: process_token(holder['pid']) != holder)
 
     def pending_fresh_exit_notice(self, mode='claude-model-exit-notice'):
         self.actor(mode)
@@ -1541,8 +1558,9 @@ class Tests(unittest.TestCase):
             del missing_hold['exit_pty']
             path.write_text(json.dumps(missing_hold))
             self.assert_pending_exit_resume(path, state, 'trustworthy pre-exit tty hold')
-            del missing_hold['pane_anchor']
-            path.write_text(json.dumps(missing_hold))
+            missing_anchor = dict(state)
+            del missing_anchor['pane_anchor']
+            path.write_text(json.dumps(missing_anchor))
             self.assert_pending_exit_resume(path, state, 'trustworthy pre-exit pane identity')
 
     def test_empty_process_start_cannot_prove_exit(self):
@@ -1599,9 +1617,9 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(pending['identity']['pane_pid'], different_pid)
         pending['identity']['pane_pid'] = different_pid
         path.write_text(json.dumps(pending))
-        result = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        result = self.invoke_legacy_claude_resume(path, pending, ATTEST_SINGLE_HARNESS_PANE)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('pane root identity changed', result.stderr)
+        self.assertIn('reported pane root PID differs from the pin', result.stderr)
         self.assertEqual(self.git('show', receipt_path), prior_receipt)
         self.assertNotIn('attested_single_harness_pane', self.state()[1])
         self.assertEqual(self.observed()['exit_enters'], 1)

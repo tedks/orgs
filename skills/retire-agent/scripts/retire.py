@@ -446,7 +446,19 @@ class Retirement:
         if pty_descriptor(os.stat(descriptor)) != hold.get('device') or process_ended(holder):
             raise Stop('pre-exit tty hold changed')
 
+    def uses_legacy_pane_identity(self):
+        return 'pane_anchor' not in self.state and 'exit_pty' not in self.state
+
     def exit_pane(self):
+        if self.uses_legacy_pane_identity():
+            pane = pane_observation(self.tmux, self.args.pane)
+            if not pane['pane_pid']:
+                raise Stop('legacy exit pending original pane PID or pre-exit tty proof')
+            if pane['pane_pid'] != self.state['identity']['pane_pid']:
+                raise Stop('reported pane root PID differs from the pin')
+            if pane['pane_dead'] == '1' and self.actors(pane['pane_pid']):
+                raise Stop('replacement actor found; exit notice withheld')
+            return pane
         self.verify_exit_pty_hold()
         anchor = self.pane_anchor()
         pane = pane_observation(self.tmux, self.args.pane)
@@ -957,7 +969,7 @@ class Retirement:
                 return False
         if 'exit' not in self.state:
             return True  # Prevent input after an independent exit.
-        if not process_ended(self.pane_anchor()['root']):
+        if not self.uses_legacy_pane_identity() and not process_ended(self.pane_anchor()['root']):
             return False
         try:
             return self.exit_pane()['pane_dead'] == '1'

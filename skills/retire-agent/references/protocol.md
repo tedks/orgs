@@ -264,10 +264,11 @@ of a native notice and then end itself. Authenticating the writer is outside
 this check's threat model. The harness-provided witness is tracked separately
 as `retire-authenticated-exit-witness-20261128`.
 
-A pending transaction without the pre-exit pane and tty evidence stays
-pending, even when a dead pane with the expected notice is available.
-Preserve the verified shard, pending receipt, and private state for
-controller follow-up.
+An older transaction with neither a pane anchor nor a tty hold can use the
+original proof if the retained dead pane reports the pinned root PID. A
+missing PID, incomplete or expired tty proof, or collected pane leaves the
+receipt pending. Preserve the verified shard, pending receipt, and private
+state for controller follow-up.
 
 A failed resume of a locally retired state does not republish or downgrade its
 historical remote receipt. Current failure audits remain unconfirmed until the
