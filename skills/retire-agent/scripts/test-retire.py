@@ -1615,8 +1615,8 @@ class Tests(unittest.TestCase):
 
     def test_process_end_still_requires_dead_pane(self):
         path, state = self.pending_fresh_exit_notice()
-        before = '            return dict(zip(keys, values))'
-        entry = self.instrument(before, '            values[keys.index("pane_dead")] = "0"\n' + before)
+        before = '        return pane\n\n    def transport_env'
+        entry = self.instrument(before, '        pane["pane_dead"] = "0"\n' + before)
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
             self.assert_pending_exit_resume(path, state, 'pending original process end and fresh same-session exit notice')
 
