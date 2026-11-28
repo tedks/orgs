@@ -1411,6 +1411,26 @@ class Tests(unittest.TestCase):
         self.assertEqual(receipt['status'], 'pending-exit')
         self.assertEqual(self.observed()['exit_enters'], 1)
 
+    def assert_reported_pane_root_mismatch(self, mode):
+        path, state = self.pending_fresh_exit_notice(mode)
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            values[keys.index("pane_pid")] = "1"\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'reported pane root PID differs from the pin')
+
+    def test_plain_codex_exit_rejects_mismatched_reported_pid(self):
+        self.assert_reported_pane_root_mismatch('done')
+
+    def test_plain_claude_exit_rejects_mismatched_reported_pid(self):
+        self.assert_reported_pane_root_mismatch('claude')
+
+    def test_exit_rejects_changed_server_tty_device(self):
+        path, state = self.pending_fresh_exit_notice()
+        before = 'def verify_pty_device(anchor, device, pane_dead):'
+        entry = self.instrument(before, before + '\n    device = [device[0] + 1, *device[1:]]')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'pinned pane tty device changed')
+
     @contextmanager
     def pause_pty_holder(self, state):
         # A descheduled holder keeps its descriptor open during the control action.
@@ -1726,8 +1746,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.claude_model_notice_fresh(process_pid=456, opening=CLAUDE_PLAIN_NOTICE))
 
     def test_claude_model_exit_requires_matching_dead_metadata_pid(self):
-        self.assertFalse(self.claude_model_notice_fresh(reported_pid='456'))
-        self.assertTrue(self.claude_model_notice_fresh(reported_pid=''))
+        self.assert_reported_pane_root_mismatch('claude-model-exit-notice')
 
     def test_claude_model_exit_metadata_read_failure_stays_pending(self):
         for error in (OSError('fixture metadata unavailable'), subprocess.TimeoutExpired('tmux', 1)):

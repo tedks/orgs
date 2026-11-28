@@ -234,6 +234,24 @@ def pty_descriptor(stat_result):
     return [stat_result.st_dev, stat_result.st_ino, stat_result.st_rdev]
 
 
+def server_tty(anchor):
+    return Path(f"/proc/{anchor['server']['pid']}/root" + anchor['tty'])
+
+
+def verify_pty_device(anchor, device, pane_dead):
+    path = server_tty(anchor)
+    try:
+        current = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        # Closing the master removes the slave name. The open descriptor
+        # still reserves that number in this particular devpts filesystem.
+        if pane_dead != '1' or path.parent.stat().st_dev != device[0]:
+            raise Stop('pinned pane tty device changed')
+    else:
+        if pty_descriptor(current) != device:
+            raise Stop('pinned pane tty device changed')
+
+
 def hold_exit_pty(path, fd, controller_pid):
     """Inherit one open slave PTY. No reads or writes through that descriptor."""
     deadline = time.monotonic() + 3
@@ -385,16 +403,17 @@ class Retirement:
         anchor = self.pane_anchor()
         self.verify_live_pane()
         # Resolve the device in the tmux server's mount namespace.
-        tty = f"/proc/{anchor['server']['pid']}/root" + anchor['tty']
+        tty = server_tty(anchor)
         fd = os.open(tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             self.verify_live_pane()  # The open descriptor belongs to the pinned live root.
+            device = pty_descriptor(os.fstat(fd))
+            verify_pty_device(anchor, device, '0')
             holder = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--hold-exit-pty',
                                        str(self.path), str(fd), str(os.getpid())],
                                       pass_fds=(fd,), start_new_session=True,
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self.state['exit_pty'] = {'process': live_process_pin(holder.pid), 'fd': fd,
-                                      'device': pty_descriptor(os.fstat(fd))}
+            self.state['exit_pty'] = {'process': live_process_pin(holder.pid), 'fd': fd, 'device': device}
             self.persist()
         finally:
             os.close(fd)
@@ -419,6 +438,9 @@ class Retirement:
             raise Stop('pinned tmux server identity changed')
         if pane['pane_tty'] != anchor['tty']:
             raise Stop('pane root was replaced')
+        if pane['pane_pid'] and pane['pane_pid'] != str(anchor['root']['pid']):
+            raise Stop('reported pane root PID differs from the pin')
+        verify_pty_device(anchor, self.state['exit_pty']['device'], pane['pane_dead'])
         self.verify_exit_pty_hold()
         return pane
 
@@ -973,11 +995,6 @@ class Retirement:
         try:
             pane = self.exit_pane()
         except (Stop, OSError, subprocess.SubprocessError):
-            return counts, False
-        # The pane anchor and held PTY bind the metadata even when tmux
-        # omits the dead root PID. A reported PID must still agree.
-        reported_pid = pane['pane_pid']
-        if reported_pid and reported_pid != pane_pid:
             return counts, False
         dead = pane['dead_metadata'].split('|')
         if len(dead) != 4 or dead[:2] != ['1', '0'] or not dead[2].isdigit() or not dead[3]:
