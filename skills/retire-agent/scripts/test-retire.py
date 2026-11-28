@@ -2629,7 +2629,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         self.assertEqual(self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path)).returncode, 2)
 
-    def test_published_retirement_resumes_successor_without_tty_hold(self):
+    def published_retirement_before_successor(self):
         self.actor()
         handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
         before = "        self.audit('original-exit-confirmed', exit_confirmed=True,"
@@ -2643,10 +2643,89 @@ class Tests(unittest.TestCase):
         self.assertFalse((self.directory / 'spawn.json').exists())
         receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
         self.assertEqual(receipt['status'], 'retired')
+        return path, state, handoff
+
+    def test_published_retirement_resumes_successor_without_tty_hold(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        self.assertEqual(state['verified_retirement']['exit_notice_session'], FIXTURE_SESSION)
         resumed = self.invoke(*handoff, '--resume', str(path))
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertTrue((self.directory / 'spawn.json').exists())
         self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def assert_successor_resume_pending(self, path, handoff, reason):
+        result = self.invoke(*handoff, '--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn('spawn', self.state()[1])
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
+        self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def publish_fixture_receipt(self, state, **changes):
+        editor = self.remote_editor()
+        relative = state['handoff_receipt']
+        target = editor / relative
+        data = json.loads(target.read_text())
+        data.update(changes)
+        target.write_text(json.dumps(data))
+        self.editor_git(editor, 'add', '--', relative)
+        self.editor_git(editor, 'commit', '-m', 'fixture receipt change')
+        self.editor_git(editor, 'push', 'origin', 'HEAD:master')
+
+    def test_legacy_retired_receipt_cannot_authorize_successor_with_live_wrapper(self):
+        self.actor(retain_dead=False)
+        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        self.assertEqual(self.invoke(*handoff).returncode, 2)
+        path, state = self.state()
+        root = state.pop('pane_anchor')['root']
+        holder = state.pop('exit_pty')['process']
+        self.assertIsNone(process_token(state['identity']['process']['pid']))
+        self.assertEqual(process_token(root['pid']), root)
+        self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_dead}'), '0')
+        evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
+                    'exit_notice_session': FIXTURE_SESSION}
+        self.publish_fixture_receipt(state, status='retired', **evidence)
+        state['status'] = 'retired'
+        path.write_text(json.dumps(state))
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
+        # An independently missing anchor must still force the legacy proof.
+        state['verified_retirement'] = evidence
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
+
+    def test_remote_retired_receipt_without_local_verification_cannot_authorize_successor(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        del state['verified_retirement']
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'lacks matching local exit verification')
+
+    def test_remote_retired_receipt_without_local_exit_request_cannot_authorize_successor(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        del state['exit']
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'lacks a recorded exit request')
+
+    def test_successor_checkpoint_requires_matching_local_retired_status(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        state['status'] = 'requesting'
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'receipt lacks verified exit evidence')
+
+    def test_successor_checkpoint_requires_matching_published_receipt(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        evidence = state['verified_retirement']
+        for change, reason in (
+                ({'exit_notice_session': OTHER_FIXTURE_SESSION}, 'receipt lacks verified exit evidence'),
+                ({'exit_notice_session': FIXTURE_SESSION, 'process_exit': 'unknown'}, 'receipt lacks verified exit evidence'),
+                ({**evidence, 'status': 'pending-exit'}, 'trustworthy pre-exit tty hold'),
+                ({**evidence, 'status': 'retired', 'event': '0' * 32}, 'private handoff receipt changed or missing')):
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(state, status=change.get('status', 'retired'))))
+                self.publish_fixture_receipt(state, **change)
+                self.assert_successor_resume_pending(path, handoff, reason)
 
     def test_no_successor_before_exit(self):
         self.actor('hold')

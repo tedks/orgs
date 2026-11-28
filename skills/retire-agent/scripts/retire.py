@@ -1036,12 +1036,17 @@ class Retirement:
         tail = r'(?:[ \t]*\n)*\x1b\[0m' + re.escape(marker) + r'[ \t]*\n(?:[ \t]*\n)*'
         return counts, bool(re.fullmatch(tail, styled[models[-1].end():]))
 
-    def fresh_exit_notice(self, session_id):
+    def exit_requested(self):
         attempt = self.state.get('exit', {})
         requested = ((attempt.get('status') == 'delivered' and attempt.get('receipt') in ('command', 'submitted', 'queued'))
                      or (attempt.get('status') == 'ambiguous' and attempt.get('input_attempted') is True))
         if not requested or type(attempt.get('enters')) is not int or attempt['enters'] < 1:
             return False  # Typed characters or a pre-input deferral are not an exit request.
+        return True
+
+    def fresh_exit_notice(self, session_id):
+        if not self.exit_requested():
+            return False
         baseline = self.state.get('exit_notice')
         if not isinstance(baseline, dict) or baseline.get('session_id') != session_id:
             raise Stop('handoff verified; missing trustworthy pre-request exit notice baseline')
@@ -1258,16 +1263,24 @@ class Retirement:
         session_id = preserved.get('session_id')
         if not isinstance(session_id, str):
             raise Stop('handoff verified; missing native session identity')
-        if self.args.handoff and record['status'] == 'retired':
-            if (record.get('process_exit') != 'original-process-and-recorded-native-core-ended'
-                    or record.get('exit_notice_session') != session_id):
+        exit_evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
+                         'exit_notice_session': session_id}
+        if self.args.handoff and record['status'] == 'retired' and 'pane_anchor' in self.state:
+            self.pane_anchor()
+            if not self.exit_requested():
+                raise Stop('published retirement lacks a recorded exit request')
+            if self.state.get('verified_retirement') != exit_evidence:
+                raise Stop('published retirement lacks matching local exit verification')
+            if (self.state['status'] != record['status']
+                    or any(record.get(key) != value for key, value in exit_evidence.items())):
                 raise Stop('published retirement receipt lacks verified exit evidence')
-            self.state['status'] = 'retired'
             self.state.pop('exit_pty', None)
             self.persist()
             self.finish_retirement(directory, event)
             return
         if not self.state.get('exit'):
+            if record['status'] == 'retired':
+                raise Stop('published retirement lacks a recorded exit request')
             if self.ended():
                 raise Stop('handoff verified; original ended before exit request, fresh notice unavailable')
             self.verify_native_session(session_id)
@@ -1296,12 +1309,12 @@ class Retirement:
             time.sleep(.25)
         self.exit_verified = True  # Current process+notice pair, never loaded state authority.
         self.state['status'] = 'retired'
+        self.state['verified_retirement'] = exit_evidence
         self.persist()
         receipt = self.records / self.state['handoff_receipt']
         record = receipt_record(receipt.read_text())
         record['status'] = 'retired'
-        record['process_exit'] = 'original-process-and-recorded-native-core-ended'
-        record['exit_notice_session'] = session_id
+        record.update(exit_evidence)
         record['verified_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save(receipt, record)
         self.publish([self.state['handoff_receipt']], index=True)
