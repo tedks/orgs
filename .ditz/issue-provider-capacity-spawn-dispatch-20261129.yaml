@@ -15,3 +15,23 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T07:35:40-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Feature request from the CEO, relayed by the dotfiles CTO acting as central
+    command on 2026-11-29 (quoted as relayed to me, not heard first hand): ''This
+    should be an Orgs-level doctrine where spawning is dispatched to whatever provider
+    has capacity. Ideally this should be measured in terms of remaining tokens/week
+    with an understanding of the relative cost of various models at various intelligence
+    tiers. this is an orgs feature request.'' Context: the same relay said Claude
+    quota for the coming week was largely spent and that leads and implementers should
+    run on OpenAI for now, with the Opus council seat kept for what merges. FILED,
+    NOT STAFFED, at the relaying seat''s instruction. Notes for whoever specs it:
+    inputs already exist in part (the usage skill and token-usage quota meters report
+    where each provider''s weekly meter stands; doctrine/ROLES.md defines the capability
+    tiers); what is missing is a per-tier relative cost table, a dispatch rule that
+    maps a hat''s tier to the cheapest provider with headroom, a rule for the council
+    (seats must stay one per provider regardless of capacity, so capacity affects
+    workers, not seat diversity), and what happens when no provider has headroom.
+    Related: usage-tooling-migration (moves the meters into this repo), the master-control
+    role discussion draft (PR #67), which asks who decides cross-org provider allocation.'
