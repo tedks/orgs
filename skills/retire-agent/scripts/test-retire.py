@@ -115,6 +115,13 @@ def claude_bare_token_rows(event, width=CLAUDE_BARE_TOKEN_WIDTH):
     return rows
 
 
+def claude_status_frames():
+    return (
+        ('hint', claude_hint_rows('claude-hint', CLAUDE_BARE_TOKEN_EVENT, 'DONE')),
+        ('bare count', claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)),
+    )
+
+
 def shard_data(event, identity):
     return {'event': event, 'identity': identity, 'author': 'agent',
             'date': '2026-09-26', 'session_id': FIXTURE_SESSION, 'harness': identity['process']['agent'],
@@ -3946,45 +3953,21 @@ class Tests(unittest.TestCase):
         self.assert_completion_block_pending('claude-hint-count')
 
     def test_claude_hint_frame_changed_between_reads_is_pending(self):
-        # The reader saw one hint; the raw capture holds the real styled row
-        # with another count at the same index. The frames differ: pending.
-        spec = importlib.util.spec_from_file_location('retire-hint-frame', Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh'))).with_name('retire.py'))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        raw = claude_hint_rows('claude-hint', '0' * 32, 'DONE')
-        screen = self.directory / 'hint-screen'
-        screen.write_text('\n'.join(raw) + '\n')
-        observer = module.Retirement.__new__(module.Retirement)
-        observer.tmux = ['sh', '-c', 'cat "$0"', str(screen)]  # Appended capture arguments are ignored.
-        observer.args = SimpleNamespace(pane=FIXTURE_PANE)
-        plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw[:3]]
-        self.assertTrue(observer.claude_status_rendered(plain, 0))
-        moved = plain[:1] + [plain[1].replace('276.8k', '101.5k')] + plain[2:]
-        self.assertFalse(observer.claude_status_rendered(moved, 0))
+        raw = claude_hint_rows('claude-hint', CLAUDE_BARE_TOKEN_EVENT, 'DONE')
+        self.assertEqual(self.observe_claude_status_frame(raw), 'DONE')
+        changed = raw[:1] + [raw[1].replace('276.8k', '101.5k')] + raw[2:]
+        self.assertIsNone(self.observe_claude_status_frame(raw, styled=changed))
 
     def test_claude_hint_marker_changed_between_reads_is_pending(self):
         # The genuine styled hint is unchanged, but the reader saw another
         # marker row than the second capture holds: not one frame.
-        observer, plain = self.hint_frame_observer()
-        changed = [plain[0].replace('0' * 32, '1' * 32)] + plain[1:]
-        self.assertFalse(observer.claude_status_rendered(changed, 0))
+        raw = claude_hint_rows('claude-hint', CLAUDE_BARE_TOKEN_EVENT, 'DONE')
+        changed = [raw[0].replace(CLAUDE_BARE_TOKEN_EVENT, '1' * 32)] + raw[1:]
+        self.assertIsNone(self.observe_claude_status_frame(raw, styled=changed))
 
     def test_claude_hint_capture_error_is_pending(self):
-        observer, plain = self.hint_frame_observer()
-        observer.tmux = [str(self.directory / 'missing-tmux')]
-        self.assertFalse(observer.claude_status_rendered(plain, 0))
-
-    def hint_frame_observer(self):
-        spec = importlib.util.spec_from_file_location('retire-hint-frame-2', Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh'))).with_name('retire.py'))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        raw = claude_hint_rows('claude-hint', '0' * 32, 'DONE')
-        screen = self.directory / 'hint-screen-2'
-        screen.write_text('\n'.join(raw) + '\n')
-        observer = module.Retirement.__new__(module.Retirement)
-        observer.tmux = ['sh', '-c', 'cat "$0"', str(screen)]
-        observer.args = SimpleNamespace(pane=FIXTURE_PANE)
-        return observer, [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw[:3]]
+        raw = claude_hint_rows('claude-hint', CLAUDE_BARE_TOKEN_EVENT, 'DONE')
+        self.assertIsNone(self.observe_claude_status_frame(raw, capture_error=OSError('missing tmux')))
 
     def test_claude_rule_only_continuation_before_hint_is_pending(self):
         self.assert_completion_block_pending('claude-hint-rule-continuation')
@@ -4033,100 +4016,155 @@ class Tests(unittest.TestCase):
     def test_codex_cannot_use_claude_clear_hint(self):
         self.assert_completion_block_pending('done-claude-hint')
 
-    def observe_bare_token_frame(self, raw, styled=None, agent='claude', capture_error=None):
+    def observe_claude_status_frame(self, raw, styled=None, agent='claude', capture_error=None):
         entry = Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh')))
-        spec = importlib.util.spec_from_file_location('retire-bare-token-frame', entry.with_name('retire.py'))
+        spec = importlib.util.spec_from_file_location('retire-claude-status-frame', entry.with_name('retire.py'))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw]
         observer = module.Retirement.__new__(module.Retirement)
         observer.state = {'id': CLAUDE_BARE_TOKEN_EVENT, 'identity': {'process': {'agent': agent}},
                           'socket': str(self.directory / 'unused.sock')}
         observer.args = SimpleNamespace(pane=FIXTURE_PANE)
-        observer.tmux = self.tmux
+        observer.shared = SHARED
+        observer.load_screen_helper()
         observer.verify_identity = lambda: None
-        observer.screen = SimpleNamespace(read_response_rows=lambda pane, socket: plain)
-        capture = '\n'.join(raw if styled is None else styled) + '\n'
-        with patch.object(module, 'checked', return_value=capture, side_effect=capture_error):
-            return observer.observe()
+        screen = observer.screen
+
+        def capture(rows):
+            rendered = '\n'.join(rows) + '\n'
+            plain = screen.styles.strip_ansi(rendered).splitlines()
+            cursor_y = next(i for i, row in enumerate(plain) if row.startswith('❯'))
+            return screen.Frame(rendered, 2, cursor_y)
+
+        first = capture(raw)
+        second = capture_error if capture_error is not None else capture(raw if styled is None else styled)
+        with patch.object(screen, 'Tmux') as tmux:
+            tmux.return_value.frame.side_effect = [first, second]
+            plain = screen.styles.strip_ansi(first.raw).splitlines()[:first.y]
+            with patch.object(screen, 'read_response_rows', return_value=plain):
+                return observer.observe()
+
+    def test_claude_status_composer_boundary_moved_between_reads_is_pending(self):
+        for footer, rows in claude_status_frames():
+            for extra in ('  More output.', rows[2]):
+                with self.subTest(footer=footer, extra=extra[:20]):
+                    # The old three rows are intact. A second rule gives the
+                    # prompt a recognizable composer at a different index.
+                    styled = rows[:3] + [extra] + rows[3:]
+                    self.assertIsNone(self.observe_claude_status_frame(rows, styled=styled))
+
+    def test_claude_status_composer_prompt_changed_between_reads_is_pending(self):
+        for footer, rows in claude_status_frames():
+            with self.subTest(footer=footer):
+                styled = rows[:3] + [rows[3] + 'New draft'] + rows[4:]
+                self.assertIsNone(self.observe_claude_status_frame(rows, styled=styled))
+
+    def test_claude_status_nonzero_capture_is_pending(self):
+        for footer, rows in claude_status_frames():
+            with self.subTest(footer=footer):
+                error = subprocess.CalledProcessError(1, ['tmux', 'capture-pane'])
+                self.assertIsNone(self.observe_claude_status_frame(rows, capture_error=error))
 
     def test_claude_bare_token_footer_allows_completion_at_two_widths(self):
         for width in (80, CLAUDE_BARE_TOKEN_WIDTH):
             with self.subTest(width=width):
                 rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT, width)
-                self.assertEqual(self.observe_bare_token_frame(rows[:3], styled=rows), 'DONE')
+                self.assertEqual(self.observe_claude_status_frame(rows), 'DONE')
 
     def test_codex_cannot_use_claude_bare_token_footer(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
-        self.assertIsNone(self.observe_bare_token_frame(rows, agent='codex'))
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
+        self.assertIsNone(self.observe_claude_status_frame(rows, agent='codex'))
 
     def test_claude_bare_token_after_extra_row_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for extra in ('', '  Still working.', '  ' + '─' * 40):
             with self.subTest(extra=extra):
-                self.assertIsNone(self.observe_bare_token_frame(rows[:1] + [extra] + rows[1:]))
+                self.assertIsNone(self.observe_claude_status_frame(rows[:1] + [extra] + rows[1:]))
 
     def test_claude_bare_token_before_extra_row_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for extra in ('', '  Still working.', '  ' + '─' * 40):
             with self.subTest(extra=extra):
-                self.assertIsNone(self.observe_bare_token_frame(rows[:2] + [extra] + rows[2:]))
-
-    def test_claude_bare_token_without_composer_rule_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
-        rows[2] = rows[2][:-1] + '-'
-        self.assertIsNone(self.observe_bare_token_frame(rows))
+                self.assertIsNone(self.observe_claude_status_frame(rows[:2] + [extra] + rows[2:]))
 
     def test_claude_bare_token_off_by_one_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for status in (rows[1][1:], ' ' + rows[1]):
             with self.subTest(offset=len(status) - len(rows[1])):
-                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+                self.assertIsNone(self.observe_claude_status_frame(rows[:1] + [status] + rows[2:]))
 
     def test_claude_bare_token_left_aligned_or_prose_indented_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for indent in ('', '  '):
             with self.subTest(indent=len(indent)):
                 status = indent + rows[1].lstrip(' ')
-                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+                self.assertIsNone(self.observe_claude_status_frame(rows[:1] + [status] + rows[2:]))
+
+    def assert_bare_token_value_pending(self, value, width=CLAUDE_BARE_TOKEN_WIDTH):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT, width)
+        count = value + ' tokens'
+        rows[1] = ' ' * (width - 2 - len(count)) + '\x1b[38;5;246m' + count + '\x1b[39m'
+        self.assertIsNone(self.observe_claude_status_frame(rows))
+
+    def test_claude_bare_token_unpadded_at_right_offset_is_pending(self):
+        width = 80
+        self.assert_bare_token_value_pending('1' * (width - 2 - len(' tokens')), width)
+
+    def test_claude_bare_token_decimal_at_right_offset_is_pending(self):
+        self.assert_bare_token_value_pending('12.3k')
+
+    def test_claude_bare_token_zero_or_leading_zero_is_pending(self):
+        for value in ('0', '0142307'):
+            with self.subTest(value=value):
+                self.assert_bare_token_value_pending(value)
 
     def test_claude_bare_token_unstyled_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         rows[1] = re.sub(r'\x1b\[[0-9;]*m', '', rows[1])
-        self.assertIsNone(self.observe_bare_token_frame(rows))
+        self.assertIsNone(self.observe_claude_status_frame(rows))
+
+    def test_claude_bare_token_missing_opening_colour_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
+        rows[1] = rows[1].replace('\x1b[38;5;246m', '')
+        self.assertIsNone(self.observe_claude_status_frame(rows))
+
+    def test_claude_bare_token_missing_closing_reset_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
+        rows[1] = rows[1].replace('\x1b[39m', '')
+        self.assertIsNone(self.observe_claude_status_frame(rows))
 
     def test_claude_bare_token_other_colour_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         rows[1] = rows[1].replace('246m', '153m')
-        self.assertIsNone(self.observe_bare_token_frame(rows))
+        self.assertIsNone(self.observe_claude_status_frame(rows))
 
     def test_claude_bare_token_trailing_cell_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         rows[1] = rows[1][1:] + '\u00a0'  # Keep the right offset.
-        self.assertIsNone(self.observe_bare_token_frame(rows))
+        self.assertIsNone(self.observe_claude_status_frame(rows))
 
     def test_claude_bare_token_with_duration_status_suffix_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for suffix in ('·', ' · globalVersion: 2.1.322 · latestVersion: 2.1.332'):
             with self.subTest(suffix=suffix):
                 status = rows[1][len(suffix):].replace('tokens', 'tokens' + suffix)
-                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+                self.assertIsNone(self.observe_claude_status_frame(rows[:1] + [status] + rows[2:]))
 
     def test_claude_bare_token_frame_changed_between_reads_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         changes = (rows[0].replace(CLAUDE_BARE_TOKEN_EVENT, '0' * 32),
                    rows[1].replace('142307', '152307'), rows[2][:-1])
         for index, change in enumerate(changes):
             with self.subTest(row=index):
                 styled = list(rows)
                 styled[index] = change
-                self.assertIsNone(self.observe_bare_token_frame(rows, styled=styled))
+                self.assertIsNone(self.observe_claude_status_frame(rows, styled=styled))
 
     def test_claude_bare_token_capture_error_is_pending(self):
-        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         for error in (OSError('styled capture failed'), subprocess.TimeoutExpired('capture-pane', 1)):
             with self.subTest(error=type(error).__name__):
-                self.assertIsNone(self.observe_bare_token_frame(rows, capture_error=error))
+                self.assertIsNone(self.observe_claude_status_frame(rows, capture_error=error))
 
     def test_stuck_ambiguous_claude_hint_transaction_recovers_with_plain_resume(self):
         self.assert_stuck_ambiguous_claude_status_recovers_with_plain_resume('claude-hint-ambiguous')
