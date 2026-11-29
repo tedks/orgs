@@ -6,8 +6,8 @@ type: bugfix
 component: lifecycle
 release:
 reporter: Ted Smith <tedks@riseup.net>
-status: in_progress
-disposition:
+status: closed
+disposition: fixed
 creation_time: 2026-11-29T17:13:16-00:00
 references: []
 log_events:
@@ -54,3 +54,8 @@ log_events:
     check for the other harness on a real pane; a negative case with a valid rule
     separated from the prompt by one row. After install: one --resume on the reporting
     controller''s pending event, while its marker is still the final block.'
+- time: 2026-11-29T20:53:59-00:00
+  who: Ted Smith
+  what: 'closed: fixed'
+  comment: 'Merged in PR #72 after both council reviews, all 309 retirement tests,
+    all 215 retirement mutations, and the full Nix check passed on the merge head.'
