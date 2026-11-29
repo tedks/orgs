@@ -8,6 +8,7 @@ sh_test(
     data = [
         "scripts/claude-send-screen.py",
         "scripts/test-tmux-message.py",
+        "scripts/test-tmux-response-frame.py",
         "scripts/tmux-message.py",
     ] + glob(["scripts/fixtures/claude-send/**"]),
     tags = ["no-remote"],
