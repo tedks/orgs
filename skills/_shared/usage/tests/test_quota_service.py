@@ -376,7 +376,10 @@ class Meters(unittest.TestCase):
         self.assertNotEqual(os.stat(store.state_path).st_mtime, scanned)  # the write moved the mtime
         self.assertEqual(tu.load_state(store.state_path)["last_scan"], "2026-11-28T07:30:00.000Z")
         self.assertEqual(build(self.env.cfg, now, 60)["store"]["age_seconds"], 1800)
-        run_cli(self.env, "--now", "2026-11-28T07:50:00Z", "scan")  # a real scan takes over
+        # A completed scan takes over from the pinned mtime.
+        with mock.patch.object(tu.time, "monotonic", return_value=1000.0):
+            rc, _, err = run_cli(self.env, "--now", "2026-11-28T07:50:00Z", "scan")
+        self.assertEqual(rc, 0, err)
         self.assertEqual(build(self.env.cfg, now, 60)["store"]["age_seconds"], 600)
 
     def test_reads_do_not_wait_for_the_store_lock(self):
@@ -407,13 +410,23 @@ class Meters(unittest.TestCase):
             holder.wait()
 
     def test_store_age_is_time_since_scan_not_observation(self):
-        run_cli(self.env, "--now", "2026-11-28T07:00:00Z", "scan")
-        now = at("2026-11-28T08:00:00Z")
-        qs.observe(self.env.cfg, observation("2026-11-28T07:59:00Z", [
+        clock = itertools.chain([1000.0, 1000.0], itertools.repeat(1000.25))
+        with mock.patch.object(tu.time, "monotonic", side_effect=lambda: next(clock)):
+            rc, _, err = run_cli(self.env, "--now", "2026-11-28T07:00:00Z", "scan")
+        self.assertEqual(rc, 0, err)
+
+        now = at("2026-11-28T08:00:00.249Z")
+        result = qs.observe(self.env.cfg, observation("2026-11-28T07:59:00Z", [
             {"id": "anthropic.seven_day.model.fable", "used_percent": 5, "window_minutes": None,
              "resets_at": None}]), now)
-        doc = build(self.env.cfg, now, 60)
-        self.assertEqual(doc["store"]["age_seconds"], 3600)
+        self.assertEqual(result["accepted"], ["anthropic.seven_day.model.fable"])
+        store = tu.Store(self.env.cfg)
+        self.assertEqual(tu.load_state(store.state_path)["last_scan"], "2026-11-28T07:00:00.250Z")
+
+        # The whole-second age increases one millisecond later, using scan completion.
+        self.assertEqual(build(self.env.cfg, now, 60)["store"]["age_seconds"], 3599)
+        boundary = now + timedelta(milliseconds=1)
+        self.assertEqual(build(self.env.cfg, boundary, 60)["store"]["age_seconds"], 3600)
 
 
 class ProducerRules(unittest.TestCase):
