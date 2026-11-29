@@ -190,6 +190,53 @@ still ends `DONE not observed`, the suffix is another unmeasured form. Capture
 the rows from the marker down, sanitize them into a fixture, and fix the
 recognizer. Do not rerun the resume until something has changed.
 
+### An exited Claude pane with an explicit model notice
+
+For an ordinary retirement, confirm these facts read-only before resuming.
+
+- The installed skill recognizes `claude --model MODEL --resume UUID`, and
+  the private receipt is `pending-exit` for the published shard.
+- The existing state records a submitted exit request or an ambiguous request
+  with actual input, a positive Enter count, and a pre-request count for the
+  shard's session UUID. The request targeted the live pinned process, and
+  all pinned original processes have ended. This recovery covers Claude
+  launched as the pane root. The pinned harness PID must equal the recorded
+  pane-root PID. With a shell or wrapper as the root, the model notice
+  leaves the receipt pending.
+- The retained dead pane is on the recorded socket and still reports the
+  pinned pane PID in its exit metadata. Its final native model notice names
+  the immutable shard's UUID and is followed by tmux's own status-0
+  dead-pane row. For a state with a model baseline, the current same-session
+  model count exceeds that saved count.
+
+For a state with a model baseline, run `scripts/retire.sh %PANE --resume STATE`
+once. The flag below has no effect on such a state.
+
+A legacy state has no `model` baseline. Before attesting, confirm that the
+launcher created this pane for this lane, the harness was the pinned pane
+root, and the dead-pane metadata reports that pinned PID. Confirm that the
+pane was never reused for another invocation. Its start command must be
+the harness invocation and its scrollback must hold exactly one notice for
+the session. The controller is responsible for establishing that history.
+The code cannot verify that the pane hosted a single invocation.
+
+Once those facts are established, run
+`scripts/retire.sh %PANE --resume STATE --attest-single-harness-pane` once.
+The flag permits a zero legacy model baseline for this resume and records
+the attestation in private state. A future resume still requires the flag
+when relying on legacy model evidence. Without the attestation, the legacy
+model notice leaves the receipt pending.
+
+Both resume forms re-verify the published handoff and current evidence
+before publishing the retired receipt. They send no exit input.
+
+Claude can clear the screen at exit and leave just the final notice. If the
+saved model count included a quoted block that vanished, the single genuine
+notice can leave the count unchanged. The receipt stays pending. There is no
+supported recovery when the pane has been collected or when tmux retains it
+without the original pane PID. In these cases preserve the published shard,
+pending receipt, and private transaction state.
+
 ## Repair verification
 
 Keep handles for running exec calls until they complete or are deliberately
@@ -199,7 +246,8 @@ accepted transfer; parent-shell exit alone is insufficient. Stop only verified
 owned processes, and record pending or unknown descendants as blockers.
 
 Run `scripts/test-retire.py` and `scripts/test-mutations.py` for isolated
-behavior and guard-removal tests. Set `RETIRE_TEST_SHARED_SCRIPTS` to the
+behavior and guard-removal tests using the [tmux requirement](README.md#isolated-retirement-tests).
+Set `RETIRE_TEST_SHARED_SCRIPTS` to the
 published spawn-agent `scripts` directory to verify a dependency checkout;
 the default is this checkout's sibling spawn-agent. The binding readers'
 standalone suites live under `../_shared/native/tests/`; run each `test-*.py`
