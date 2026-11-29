@@ -15,3 +15,23 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T02:22:54-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Reported 2026-11-28 by the devolve CTO from its sprint 1, relayed by the
+    dotfiles CTO: a ledger commit on a branch after council clearance moves the head,
+    and clearance is bound to the exact head (''council_pr.py check N --expect-head
+    SHA''), so the clearance no longer applies and another round is owed for a commit
+    that changed no reviewed content. The head binding is correct and should not be
+    loosened. The defect is that the protocol gives a lane nowhere else to write:
+    the ledger and status entries live in the working tree of the branch under review.
+    Options to weigh: (a) records go to a path outside the reviewed branch (a records
+    branch, as ditz does with ditz-metadata, or the private lane-notes area), so post-clearance
+    bookkeeping never moves the head; (b) the round record lets a later head count
+    as cleared when the diff from the cleared head touches only a declared records
+    path, checked mechanically by the helper; (c) the runbook orders all ledger writes
+    before the final round. (a) is the structural fix; (b) is a guard that must be
+    exact about paths; (c) is a discipline that fails under pressure. Related: ledger-shard-union,
+    records-dir-not-versioned. Observed the same pressure on this repo today, where
+    every post-clearance note went to PR comments and private records instead of the
+    branch.'
