@@ -15,3 +15,19 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T02:22:52-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Reported 2026-11-28 by the devolve CTO from its sprint 1, relayed by the
+    dotfiles CTO: agent-spawn.sh fails with ''create window failed: index N in use''
+    when a window carries the session''s own name. Cause as read from master (skills/spawn-agent/scripts/agent-spawn.sh,
+    the new-window call): the launcher passes the bare session name to ''tmux new-window
+    -t''. tmux resolves a bare target as a window when one matches (a window named
+    like the session, or the session''s current window on 3.6a), and new-window then
+    refuses because that index is occupied. Draft PR #46 (branch launcher-preserved-20261122)
+    is the fix: target ''session:'' with a trailing colon so it can only name the
+    session. That PR predates this report, is untouched since, and was marked trivial
+    with council skipped; before it merges it should gain a regression test for the
+    window-named-like-the-session case and be re-checked against current master. Not
+    yet verified by me against the devolve reproduction. Workaround until then: do
+    not name a window after its session.'
