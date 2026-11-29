@@ -383,9 +383,10 @@ actor attribution. An assistant/user deliberately spoofing another actor's
 terminal framing can be ambiguous. Schema validation checks fields and resource
 receipts, not the truth of claims, PR hashes, model identification or operational
 prose; the caller must audit those before requesting retirement.
-Observation uses spawn-agent's `read_response_rows(pane, socket)` for Codex.
-For Claude it uses the same frame capture, composer classifier and ANSI
-normalizer and retains the prompt row for the second-read comparison.
+Observation uses spawn-agent's public `read_response_rows(pane, socket)` for
+Codex and `read_response_frame(pane, socket)` for Claude. Both APIs use the
+same capture and composer classifier. The frame API also carries the Claude
+prompt row and visible styling for the second-read comparison.
 Disposition excludes archived redraws and the live composer. Keep the final
 marker visible until the controller records
 DONE. For an ambiguous offer, every resume before the handoff receipt rechecks

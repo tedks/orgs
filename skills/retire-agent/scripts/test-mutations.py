@@ -12,12 +12,16 @@ source = (HERE / 'retire.py').read_text()
 builder_source = (HERE / 'build-index.py').read_text()
 helper_source = (HERE.parents[1] / '_shared/offduty-push.sh').read_text()
 bare_token_pattern = r"r' +\x1b\[38;5;246m[1-9][0-9]* tokens\x1b\[39m'"
-claude_frame_errors = 'except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError, LookupError) as error:'
+claude_frame_errors = ("        except self.screen.DeliveryError as error:\n"
+                       "            raise Stop('shared observation deferred: ' + error.reason) from error\n"
+                       "        return frame")
 claude_frame_compare = 'if styled_rows[position:] != rows[position:] or styled_prompt != prompt:'
 # Cross-host duplicate-session protection now lives in the retry-time index
 # builder and is exercised by test-offduty-push.py; the local lock is additive.
 mutations = [
     ('missing shared reader blocks before offer', 'if not helper.is_file():', 'if False:', 'test_missing_shared_binding_blocks_before_offer'),
+    ('shared frame reader contract', "or not callable(getattr(module, 'read_response_frame', None))", 'or False',
+     'test_shared_response_frame_required_before_offer'),
     ('pinned peer lookup PID', "pin = ProcessPin(actor['pid'], actor['start'], actor['boot'])", "pin = ProcessPin(os.getpid(), actor['start'], actor['boot'])", 'test_codex_offer_supplies_verified_id_and_resources'),
     ('ambiguous offer evidence verification', 'self.observe_ambiguous_offer()  # Recheck even a cached DONE before publication.', 'pass  # Drop ambiguous offer evidence verification.', 'test_ambiguous_offer_evidence_gate_runs_on_resume'),
     ('ambiguous offer never resends', 'if not ambiguous_offer:\n                        self.send(\'offer\', self.offer_payload(event, shard))', 'if True:\n                        self.send(\'offer\', self.offer_payload(event, shard))', 'test_ambiguous_offer_observed_done_resumes_without_replay'),
@@ -212,7 +216,7 @@ mutations = [
     ('Claude clear hint renderer styling', 'and self.claude_status_rendered(rows, position, prompt))', 'and True)', 'test_claude_unstyled_clear_hint_is_pending'),
     ('Claude clear hint same frame', claude_frame_compare, 'if styled_prompt != prompt:', 'test_claude_hint_frame_changed_between_reads_is_pending'),
     ('Claude clear hint marker in frame', claude_frame_compare, claude_frame_compare.replace('[position:]', '[position + 1:]'), 'test_claude_hint_marker_changed_between_reads_is_pending'),
-    ('Claude clear hint capture error pending', claude_frame_errors, claude_frame_errors.replace('OSError, ', ''),
+    ('Claude clear hint capture error pending', claude_frame_errors, claude_frame_errors.replace('self.screen.DeliveryError', 'OSError'),
      'test_claude_hint_capture_error_is_pending'),
     ('Claude status same composer boundary',
      ['if styled_prompt is None or len(styled_rows) != len(rows):', claude_frame_compare],
@@ -269,7 +273,7 @@ mutations = [
     ('Claude bare token same frame', claude_frame_compare, 'if styled_prompt != prompt:',
      'test_claude_bare_token_frame_changed_between_reads_is_pending'),
     ('Claude bare token capture error pending', claude_frame_errors,
-     claude_frame_errors.replace('subprocess.SubprocessError, OSError, ', ''),
+     claude_frame_errors.replace('self.screen.DeliveryError', 'OSError'),
      'test_claude_bare_token_capture_error_is_pending'),
     ('loaded object', 'if not isinstance(record, dict):', 'if False:', 'test_malformed_state_and_history_preserved'),
     ('receipt before exit', ["self.publish_locked(['receipts/' + receipt.name], index=True)", "record = receipt_record(self.git('show', remote_head + ':' + self.state['handoff_receipt']))"], ['pass  # Withhold verified receipt publication until after exit.', "record = receipt_record((self.records / self.state['handoff_receipt']).read_text())"], 'test_codex_retires_dead_pane_and_path_only_commit'),
@@ -311,7 +315,9 @@ mutations = [
      'except PaneAbsent:\n            return False  # An absent pane cannot supply the exit notice.',
      'except Stop:\n            return False  # An absent pane cannot supply the exit notice.',
      'test_socket_failure_is_not_pane_disappearance'),
-    ('composer exclusion', 'return plain[:composer.start], prompt, frame.raw', 'return plain, prompt, frame.raw', 'test_claude_composer_done_does_not_complete'),
+    ('composer exclusion', 'rows, prompt, _ = self.claude_response_frame()',
+     "rows = checked(self.tmux + ['capture-pane', '-p', '-t', self.args.pane]).splitlines()",
+     'test_claude_composer_done_does_not_complete'),
     ('last polling interval', 'disposition = self.observe()  # Include the final polling interval.', 'pass', 'test_last_poll_interval_is_observed'),
     ('recorded DONE', "if ambiguous_offer or self.state.get('disposition') != 'DONE':", 'if True:', 'test_saved_done_survives_cleared_screen'),
     ('initial remote receipt', "self.publish(['receipts/' + receipt.name])  # Local presence is not a remote receipt.", 'pass', 'test_failed_initial_push_is_verified_before_resumed_offer'),

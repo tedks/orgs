@@ -515,7 +515,9 @@ class Retirement:
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
-        if not callable(getattr(module, 'read_response_rows', None)) or not isinstance(getattr(module, 'DeliveryError', None), type):
+        if (not callable(getattr(module, 'read_response_rows', None))
+                or not callable(getattr(module, 'read_response_frame', None))
+                or not isinstance(getattr(module, 'DeliveryError', None), type)):
             raise Stop('shared screen helper contract unavailable')
         self.screen = module
 
@@ -759,20 +761,11 @@ class Retirement:
             return False
 
     def claude_response_frame(self):
-        # read_response_rows drops the prompt row. Use the same shared capture
-        # and cursor-aware classifier to retain it from the very same frame.
         try:
-            frame = self.screen.Tmux(self.args.pane, socket=self.state['socket']).frame()
-            composer = self.screen.composer(frame)
-            if composer.kind in {'unknown', 'modal'}:
-                return None, None, None
-            plain = self.screen.styles.strip_ansi(frame.raw).splitlines()
-            prompt = plain[composer.start] if composer.harness == 'claude' else None
-            return plain[:composer.start], prompt, frame.raw
+            frame = self.screen.read_response_frame(self.args.pane, self.state['socket'])
         except self.screen.DeliveryError as error:
             raise Stop('shared observation deferred: ' + error.reason) from error
-        except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError, LookupError) as error:
-            raise Stop('shared observation deferred: observation-read-failed') from error
+        return frame if frame is not None else (None, None, None)
 
     def observe(self):
         self.verify_identity()

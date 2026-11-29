@@ -122,6 +122,14 @@ def claude_status_frames():
     )
 
 
+def load_shared_observation():
+    spec = importlib.util.spec_from_file_location('retire-test-observation', SHARED / 'tmux-message.py')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def shard_data(event, identity):
     return {'event': event, 'identity': identity, 'author': 'agent',
             'date': '2026-09-26', 'session_id': FIXTURE_SESSION, 'harness': identity['process']['agent'],
@@ -1175,6 +1183,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('native session binding reader unavailable', result.stderr)
         self.assertNotIn('offer', self.state()[1])
+
+    def test_shared_response_frame_required_before_offer(self):
+        self.actor('claude')
+        shared = self.directory / 'shared' / 'scripts' / 'tmux-message.py'
+        old = shared.with_name('legacy-tmux-message.py')
+        old.write_text('class DeliveryError(Exception):\n    pass\n\ndef read_response_rows(pane, socket):\n    return None\n')
+        old.replace(shared)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('shared screen helper contract unavailable', result.stderr)
+        self.assertEqual(self.observed()['pastes'], 0)
 
     def test_offer_rechecks_binding_before_sender_input(self):
         self.actor('claude')
@@ -2938,10 +2957,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(state['disposition'])
         self.assertNotIn('handoff_receipt', state)
         self.assertIn('● RETIRE-DONE-' + state['id'], self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
-        spec = importlib.util.spec_from_file_location('retire-composer-positive', SHARED / 'tmux-message.py')
-        shared = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = shared
-        spec.loader.exec_module(shared)
+        shared = load_shared_observation()
         rows = shared.read_response_rows(self.pane, state['socket'])
         self.assertIsNotNone(rows)  # A recognized input surface, not unknown-layout vacuity.
         self.assertIn('• Accepted', rows)
@@ -4040,9 +4056,7 @@ class Tests(unittest.TestCase):
         second = capture_error if capture_error is not None else capture(raw if styled is None else styled)
         with patch.object(screen, 'Tmux') as tmux:
             tmux.return_value.frame.side_effect = [first, second]
-            plain = screen.styles.strip_ansi(first.raw).splitlines()[:first.y]
-            with patch.object(screen, 'read_response_rows', return_value=plain):
-                return observer.observe()
+            return observer.observe()
 
     def test_claude_status_composer_boundary_moved_between_reads_is_pending(self):
         for footer, rows in claude_status_frames():
@@ -4129,6 +4143,8 @@ class Tests(unittest.TestCase):
         self.assertIsNone(self.observe_claude_status_frame(rows))
 
     def test_claude_bare_token_missing_closing_reset_is_pending(self):
+        # tmux emits this reset on a real pane. This twin pins the pattern's
+        # required bytes.
         rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)
         rows[1] = rows[1].replace('\x1b[39m', '')
         self.assertIsNone(self.observe_claude_status_frame(rows))
@@ -4180,6 +4196,12 @@ class Tests(unittest.TestCase):
         path, state = self.state()
         self.assertEqual(state['offer']['status'], 'ambiguous')
         self.assertTrue(path.with_suffix('.shard').is_file())
+        # Both public readers sample the real fixture pane before plain resume.
+        shared = load_shared_observation()
+        rows, prompt, _ = shared.read_response_frame(self.pane, state['socket'])
+        self.assertIsNotNone(prompt)
+        self.assertEqual(rows, shared.read_response_rows(self.pane, state['socket']))
+        self.assertIn('● RETIRE-DONE-' + state['id'], rows)
         prefix = self.instrument('        if tail and not (codex_footer or claude_footer or claude_status):',
                                  '        if tail and not (codex_footer or claude_footer):')
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(prefix)}):
