@@ -15,3 +15,13 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T18:44:48-00:00
+  who: Ted Smith
+  what: commented
+  comment: During the usage-tooling import the guard's full-tree scan of the import
+    range reported 304 hard findings, every one in a file that was already public
+    before the import commit (existing fixtures and tests); the import's own files
+    and message scanned clean, so the gate was the changed-files scan. Triage those
+    existing findings once (synthetic identifiers to a checked-in allow list with
+    provenance; anything real to be handled as a disclosure), so a full-tree run of
+    a future range is meaningful instead of noise.
