@@ -31,6 +31,9 @@ SHARED = Path(os.environ.get('RETIRE_TEST_SHARED_SCRIPTS', str(HERE.parents[1] /
 CLAUDE_HINT_FIXTURE = 'fixtures/claude-2.1.332-clear-hint-agent-footer.txt'
 CLAUDE_HINT_EVENT = 'feedfacecafebeef0123456789abcdef'
 CLAUDE_HINT_WIDTH = 381
+CLAUDE_BARE_TOKEN_FIXTURE = 'fixtures/claude-2.1.332-bare-token-footer.txt'
+CLAUDE_BARE_TOKEN_EVENT = 'ac' * 16
+CLAUDE_BARE_TOKEN_WIDTH = 318
 # Synthetic identities shared by the isolated fixtures.
 FIXTURE_SESSION = str(uuid.UUID(hex='a' * 32))
 OTHER_FIXTURE_SESSION = str(uuid.UUID(hex='b' * 32))
@@ -97,6 +100,18 @@ def claude_hint_rows(mode, event, disposition):
     if mode not in ('claude-hint', 'claude-hint-ambiguous', 'claude-hint-decline', 'done-claude-hint'):
         # A twin must differ from the real rows, or its refusal proves nothing.
         assert rows != real, mode
+    return rows
+
+
+def claude_bare_token_rows(event, width=CLAUDE_BARE_TOKEN_WIDTH):
+    rows = [row.replace(CLAUDE_BARE_TOKEN_EVENT, event)
+            for row in (HERE / CLAUDE_BARE_TOKEN_FIXTURE).read_text().splitlines()
+            if not row.startswith('#')]
+    if width != CLAUDE_BARE_TOKEN_WIDTH:
+        # Keep the fixture's right offset while narrowing the frame.
+        rows[1] = rows[1][CLAUDE_BARE_TOKEN_WIDTH - width:]
+        for index in (2, 4):
+            rows[index] = rows[index].replace('─' * CLAUDE_BARE_TOKEN_WIDTH, '─' * width)
     return rows
 
 
@@ -196,7 +211,7 @@ def terminal(directory, mode):
     due = None
     children = []
     typing_tick = 0
-    hint_rows = None  # Real 2.1.332 marker-to-footer rows, once the reply lands.
+    footer_rows = None  # Fixture frame from the 2.1.332 reply onward.
     def record_codex_completion(message, later_started=False):
         native_fd.write(json.dumps({'type': 'event_msg', 'payload': {
             'type': 'task_complete', 'turn_id': 'fixture-turn',
@@ -247,16 +262,16 @@ def terminal(directory, mode):
                 body = history + '\r\n' + '─' * 80 + '\r\n❯\u00a0\r\n' + draft.decode(errors='replace') + '\r\n' + '─' * 80 + '\r\n'
         if mode == 'modal':
             body = 'Do you trust the contents of this directory?\r\n  1. Yes\r\n  2. No\r\n'
-        if hint_rows:
+        if footer_rows:
             # Typed control input (the literal /exit) still renders in the
             # fixture's own composer row; empty, the row is byte-identical.
-            rows = list(hint_rows)
+            rows = list(footer_rows)
             prompt = next(i for i, line in enumerate(rows) if '❯\u00a0' in line and 'RETIRE-' not in line)
             rows[prompt] += collapsed
             body = history + '\r\n'.join(rows) + '\r\n'
         sys.stdout.write('\x1b[?2004h\x1b[2J\x1b[H' + body)
         row = history.count('\n') + (3 if mode.startswith('claude') else 2)
-        if hint_rows:
+        if footer_rows:
             row = history.count('\n') + prompt + 1
         if mode == 'claude-real-reply-row-status-late' and 'globalVersion:' in history and os.get_terminal_size().columns < 125:
             row += 1  # The synthetic status line occupies two display rows.
@@ -433,10 +448,11 @@ def terminal(directory, mode):
                         history = ('❯' if mode.startswith('claude') else '›') + ' [Pasted Content ' + str(len(payload)) + ' chars]\r\n'
                         if mode.startswith('claude'):
                             history = '• Messages to be submitted after next tool call\r\n  ↳ [Pasted Content ' + str(len(payload)) + ' chars]\r\n'
-                        if mode == 'claude-hint-ambiguous':
+                        if mode in ('claude-hint-ambiguous', 'claude-bare-token-ambiguous'):
                             # The stuck shape: offer ambiguous, shard written, marker final.
                             history = 'Assistant continues without acceptance evidence.\r\n'
-                            hint_rows = claude_hint_rows(mode, event, 'DONE')
+                            footer_rows = (claude_bare_token_rows(event) if mode == 'claude-bare-token-ambiguous'
+                                           else claude_hint_rows(mode, event, 'DONE'))
                         elif mode.startswith('ambiguous'):
                             history = 'Assistant continues without acceptance evidence.\r\n'
                             if mode != 'ambiguous':
@@ -463,7 +479,7 @@ def terminal(directory, mode):
                                 elif mode in ('claude-real-reply-row-late', 'claude-real-reply-row-status-late', 'codex-real-reply-row-late'):
                                     due = time.monotonic() + 1
                                 elif 'claude-hint' in mode:
-                                    hint_rows = claude_hint_rows(mode, event, 'DECLINED' if mode.endswith('-decline') else disposition)
+                                    footer_rows = claude_hint_rows(mode, event, 'DECLINED' if mode.endswith('-decline') else disposition)
                                 else:
                                     reply_bullet = '•' if mode.startswith('codex-12h-footer') or mode in ('codex-real-reply-row', 'codex-real-reply-row-invalid-shard', 'decline-codex-real-reply-row', 'codex-spoofed-footer-reply',
                                                                    'codex-bullet-footer-later-turn',
@@ -718,7 +734,8 @@ class Tests(unittest.TestCase):
         inner = 'exec -a ' + ('node' if node else ('claude' if mode.startswith('claude') else 'codex')) + ' ' + command
         outer = fixture_command(self.directory, inner, keep_shell=not retain_dead)
         options = ['-c', str(self.directory)] if relative else []
-        width = str(CLAUDE_HINT_WIDTH) if 'claude-hint' in mode else '240'
+        widths = {'claude-hint': CLAUDE_HINT_WIDTH, 'claude-bare-token': CLAUDE_BARE_TOKEN_WIDTH}
+        width = str(next((width for prefix, width in widths.items() if prefix in mode), 240))
         pane = self.new_fixture_pane('-x', width, '-y', '40', *options, outer)
         if retain_dead:
             self.command(*self.tmux, 'set-option', '-w', '-t', pane, 'remain-on-exit', 'on')
@@ -3941,21 +3958,21 @@ class Tests(unittest.TestCase):
         observer.tmux = ['sh', '-c', 'cat "$0"', str(screen)]  # Appended capture arguments are ignored.
         observer.args = SimpleNamespace(pane=FIXTURE_PANE)
         plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw[:3]]
-        self.assertTrue(observer.claude_hint_rendered(plain, 0))
+        self.assertTrue(observer.claude_status_rendered(plain, 0))
         moved = plain[:1] + [plain[1].replace('276.8k', '101.5k')] + plain[2:]
-        self.assertFalse(observer.claude_hint_rendered(moved, 0))
+        self.assertFalse(observer.claude_status_rendered(moved, 0))
 
     def test_claude_hint_marker_changed_between_reads_is_pending(self):
         # The genuine styled hint is unchanged, but the reader saw another
         # marker row than the second capture holds: not one frame.
         observer, plain = self.hint_frame_observer()
         changed = [plain[0].replace('0' * 32, '1' * 32)] + plain[1:]
-        self.assertFalse(observer.claude_hint_rendered(changed, 0))
+        self.assertFalse(observer.claude_status_rendered(changed, 0))
 
     def test_claude_hint_capture_error_is_pending(self):
         observer, plain = self.hint_frame_observer()
         observer.tmux = [str(self.directory / 'missing-tmux')]
-        self.assertFalse(observer.claude_hint_rendered(plain, 0))
+        self.assertFalse(observer.claude_status_rendered(plain, 0))
 
     def hint_frame_observer(self):
         spec = importlib.util.spec_from_file_location('retire-hint-frame-2', Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh'))).with_name('retire.py'))
@@ -4016,16 +4033,116 @@ class Tests(unittest.TestCase):
     def test_codex_cannot_use_claude_clear_hint(self):
         self.assert_completion_block_pending('done-claude-hint')
 
+    def observe_bare_token_frame(self, raw, styled=None, agent='claude', capture_error=None):
+        entry = Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh')))
+        spec = importlib.util.spec_from_file_location('retire-bare-token-frame', entry.with_name('retire.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw]
+        observer = module.Retirement.__new__(module.Retirement)
+        observer.state = {'id': CLAUDE_BARE_TOKEN_EVENT, 'identity': {'process': {'agent': agent}},
+                          'socket': str(self.directory / 'unused.sock')}
+        observer.args = SimpleNamespace(pane=FIXTURE_PANE)
+        observer.tmux = self.tmux
+        observer.verify_identity = lambda: None
+        observer.screen = SimpleNamespace(read_response_rows=lambda pane, socket: plain)
+        capture = '\n'.join(raw if styled is None else styled) + '\n'
+        with patch.object(module, 'checked', return_value=capture, side_effect=capture_error):
+            return observer.observe()
+
+    def test_claude_bare_token_footer_allows_completion_at_two_widths(self):
+        for width in (80, CLAUDE_BARE_TOKEN_WIDTH):
+            with self.subTest(width=width):
+                rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT, width)
+                self.assertEqual(self.observe_bare_token_frame(rows[:3], styled=rows), 'DONE')
+
+    def test_codex_cannot_use_claude_bare_token_footer(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        self.assertIsNone(self.observe_bare_token_frame(rows, agent='codex'))
+
+    def test_claude_bare_token_after_extra_row_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for extra in ('', '  Still working.', '  ' + '─' * 40):
+            with self.subTest(extra=extra):
+                self.assertIsNone(self.observe_bare_token_frame(rows[:1] + [extra] + rows[1:]))
+
+    def test_claude_bare_token_before_extra_row_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for extra in ('', '  Still working.', '  ' + '─' * 40):
+            with self.subTest(extra=extra):
+                self.assertIsNone(self.observe_bare_token_frame(rows[:2] + [extra] + rows[2:]))
+
+    def test_claude_bare_token_without_composer_rule_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows[2] = rows[2][:-1] + '-'
+        self.assertIsNone(self.observe_bare_token_frame(rows))
+
+    def test_claude_bare_token_off_by_one_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for status in (rows[1][1:], ' ' + rows[1]):
+            with self.subTest(offset=len(status) - len(rows[1])):
+                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+
+    def test_claude_bare_token_left_aligned_or_prose_indented_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for indent in ('', '  '):
+            with self.subTest(indent=len(indent)):
+                status = indent + rows[1].lstrip(' ')
+                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+
+    def test_claude_bare_token_unstyled_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows[1] = re.sub(r'\x1b\[[0-9;]*m', '', rows[1])
+        self.assertIsNone(self.observe_bare_token_frame(rows))
+
+    def test_claude_bare_token_other_colour_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows[1] = rows[1].replace('246m', '153m')
+        self.assertIsNone(self.observe_bare_token_frame(rows))
+
+    def test_claude_bare_token_trailing_cell_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        rows[1] = rows[1][1:] + '\u00a0'  # Keep the right offset.
+        self.assertIsNone(self.observe_bare_token_frame(rows))
+
+    def test_claude_bare_token_with_duration_status_suffix_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for suffix in ('·', ' · globalVersion: 2.1.322 · latestVersion: 2.1.332'):
+            with self.subTest(suffix=suffix):
+                status = rows[1][len(suffix):].replace('tokens', 'tokens' + suffix)
+                self.assertIsNone(self.observe_bare_token_frame([rows[0], status, rows[2]]))
+
+    def test_claude_bare_token_frame_changed_between_reads_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        changes = (rows[0].replace(CLAUDE_BARE_TOKEN_EVENT, '0' * 32),
+                   rows[1].replace('142307', '152307'), rows[2][:-1])
+        for index, change in enumerate(changes):
+            with self.subTest(row=index):
+                styled = list(rows)
+                styled[index] = change
+                self.assertIsNone(self.observe_bare_token_frame(rows, styled=styled))
+
+    def test_claude_bare_token_capture_error_is_pending(self):
+        rows = claude_bare_token_rows(CLAUDE_BARE_TOKEN_EVENT)[:3]
+        for error in (OSError('styled capture failed'), subprocess.TimeoutExpired('capture-pane', 1)):
+            with self.subTest(error=type(error).__name__):
+                self.assertIsNone(self.observe_bare_token_frame(rows, capture_error=error))
+
     def test_stuck_ambiguous_claude_hint_transaction_recovers_with_plain_resume(self):
-        # Shape of the stuck transaction: ambiguous offer, agent shard on
-        # disk, exact marker final above the 2.1.332 hint, and an earlier
-        # pre-fix resume that recorded 'DONE not observed'.
-        self.actor('claude-hint-ambiguous')
+        self.assert_stuck_ambiguous_claude_status_recovers_with_plain_resume('claude-hint-ambiguous')
+
+    def test_stuck_ambiguous_claude_bare_token_transaction_recovers_with_plain_resume(self):
+        self.assert_stuck_ambiguous_claude_status_recovers_with_plain_resume('claude-bare-token-ambiguous')
+
+    def assert_stuck_ambiguous_claude_status_recovers_with_plain_resume(self, mode):
+        # The agent writes its shard after a positively attempted offer.
+        # Simulate a pre-fix resume that didn't recognize the final footer.
+        self.actor(mode)
         self.assertEqual(self.invoke().returncode, 2)
         path, state = self.state()
         self.assertEqual(state['offer']['status'], 'ambiguous')
         self.assertTrue(path.with_suffix('.shard').is_file())
-        prefix = self.instrument('        if tail and not (codex_footer or claude_footer or claude_hint):',
+        prefix = self.instrument('        if tail and not (codex_footer or claude_footer or claude_status):',
                                  '        if tail and not (codex_footer or claude_footer):')
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(prefix)}):
             stuck = self.invoke('--resume', str(path))

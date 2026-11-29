@@ -50,6 +50,10 @@ _CLAUDE_VERSION_ROW = r' +' + _CLAUDE_AUTO_UPDATE
 # stays pending until it is measured and added here.
 _CLAUDE_CLEAR_HINT_SGR = (r' +\x1b\[38;5;246mnew task\? \x1b\[38;5;153m/clear\x1b\[38;5;246m to save '
                           r'\x1b\[38;5;153m[1-9][0-9]*\.[0-9]k tokens\x1b\[39m')
+# Claude 2.1.332 also renders a bare integer count in the same slot
+# (measured at 318 columns). The duration footer's status suffixes were
+# not measured here. The whole count is in the renderer's grey (246).
+_CLAUDE_BARE_TOKENS_SGR = r' +\x1b\[38;5;246m[0-9]+ tokens\x1b\[39m'
 _SESSION_UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 # The launcher passes only --model to Claude. --trust is a separate setup
 # step. Measured selectors are bare aliases or hyphenated model names.
@@ -816,24 +820,24 @@ class Retirement:
         # measured Claude frame has its upper rule directly above it, so
         # rows[-1] is that rule. Only ASCII padding is trimmed: any other
         # trailing cell is content and keeps completion pending.
-        # The hint is read by index, not from the filtered tail: it must be the
-        # row immediately after the marker and immediately above the rule, as
-        # measured, so no row (not even a rule-only one) can sit between.
+        # Read the clear hint or bare count by index. It must immediately
+        # follow the marker and immediately precede the rule. Even a blank
+        # or rule-only row between them keeps completion pending.
         rule = rows[-1].rstrip(' ')
-        hint = rows[position + 1].rstrip(' ') if position + 1 < len(rows) else ''
-        claude_hint = (agent == 'claude'
-                       and position + 3 == len(rows)
-                       and len(hint) == len(rule) - 2
-                       and self.claude_hint_rendered(rows, position))
-        if tail and not (codex_footer or claude_footer or claude_hint):
+        status = rows[position + 1].rstrip(' ') if position + 1 < len(rows) else ''
+        claude_status = (agent == 'claude'
+                         and position + 3 == len(rows)
+                         and len(status) == len(rule) - 2
+                         and self.claude_status_rendered(rows, position))
+        if tail and not (codex_footer or claude_footer or claude_status):
             return None
         return marker[1]
 
-    def claude_hint_rendered(self, rows, position):
+    def claude_status_rendered(self, rows, position):
         """Confirm the renderer's styling on the raw row after the marker.
 
         The shared reader's rows are the visible screen's leading lines, so
-        rows[position] is visible line position. Marker, hint and rule must be
+        rows[position] is visible line position. Marker, status and rule must be
         the same text in this second read, so a frame that changed between the
         two reads stays pending, as does a failed or timed-out capture.
         """
@@ -842,8 +846,12 @@ class Retirement:
         except (Stop, OSError, subprocess.SubprocessError):
             return False
         plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw[position:len(rows)]]
-        return (plain == rows[position:]
-                and bool(re.fullmatch(_CLAUDE_CLEAR_HINT_SGR, raw[position + 1])))
+        if plain != rows[position:]:
+            return False
+        status = raw[position + 1]
+        return (bool(re.fullmatch(_CLAUDE_CLEAR_HINT_SGR, status))
+                or (set(rows[-1].rstrip(' ')) == {'─'}
+                    and bool(re.fullmatch(_CLAUDE_BARE_TOKENS_SGR, status))))
 
     def validate_shard(self, path):
         if path.is_symlink() or not path.is_file() or path.resolve() != self.path.parent / (self.state['id'] + '.shard'):
