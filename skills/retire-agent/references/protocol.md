@@ -202,9 +202,30 @@ ordinary stale draft defers exit without sending exit keys; preserve it and
 resume only after deliberate composer reconciliation. Pasted Claude `/exit`
 is ordinary text and cannot retire a harness.
 
-Ruling RETIRE-FIX-R1 requires two independent exit receipts: all pinned original
-PID/start-time/boot-ID actors ended, and a fresh harness-native exit notice
-naming the exact UUID in the immutable verified shard. Codex's notice block is
+Ruling RETIRE-FIX-R1 requires two independent exit receipts. Linux `/proc`
+must show that the pinned agent, recorded native cores, and pane root have
+ended. A missing PID or the same process in a zombie state establishes end.
+A reused PID, changed boot ID, or unreadable start identity leaves exit pending.
+The same retained dead pane must show a fresh harness-native notice naming the
+exact UUID in the immutable verified shard.
+
+The controller records the live root's PID, start time and boot ID with the
+pane ID, socket and tmux server identity. Just before asking for exit, it opens
+the original Linux slave PTY while that live identity matches. A
+transaction-owned helper holds the descriptor across controller invocations
+without reading or writing terminal data. Linux keeps that tty number allocated
+while the helper holds it, so a respawn in the same pane gets a different tty.
+Before and after capture, verification requires the same server and pane, the
+original tty with its holder still alive, and `pane_dead=1`. This works when
+tmux omits `pane_pid` after death. A live wrapper shell leaves exit pending.
+The helper releases the descriptor after publication, a proven send deferral,
+or loss of the state, pane, tty or server. It also releases the descriptor if
+the controller exits before recording an exit attempt. It probes tmux at
+five-second intervals, stops after three consecutive probe failures, and
+expires 40 minutes after startup. That covers the maximum 30-minute exit
+wait plus time for exit transport and publication.
+
+Codex's notice block is
 `Token usage: ...`, `To continue this session, run:`, then `codex resume UUID`.
 Claude's block is `Resume this session with:` then `claude --resume UUID`
 or `claude --model MODEL --resume UUID`. The explicit-model form uses a
@@ -214,7 +235,10 @@ the unstyled capture and dim model notices from the styled capture. Either
 form can independently establish freshness by increasing its own count.
 For the model form, the newest match must be the final notice, followed
 by tmux's status-0 dead-pane row for that pane's recorded exit. A narrow
-pane can clip the row at the pane width.
+pane can clip the row at the pane width. Claude must have been the pinned
+pane root. The dead metadata must come from the anchored pane, and any
+reported dead-pane PID must match the pinned root. A failed metadata
+read leaves the model notice unverified.
 A custom dead-pane format or a post-exit resize leaves the explicit-model lane
 pending if the captured row differs from tmux's default row at the current width.
 `Shutting down...` is optional. Before requesting exit, save the two counts
@@ -239,6 +263,20 @@ for Codex. A process with terminal access can deliberately render the cells
 of a native notice and then end itself. Authenticating the writer is outside
 this check's threat model. The harness-provided witness is tracked separately
 as `retire-authenticated-exit-witness-20261128`.
+
+A privileged temporary remount of the tmux server's `/dev/pts` is also outside
+this threat model. A pane can respawn on the same tty number in another devpts
+filesystem, then the original mount can be restored before verification.
+This limit is tracked in `retire-authenticated-exit-witness-20261128`.
+
+Before the exit request, an older transaction with neither a pane anchor nor
+a tty hold can record a live anchor when the pinned harness also identifies
+the pane root by PID, start time and boot ID. Once an exit is recorded, an
+older transaction without an anchor or hold can use the original proof if the
+retained dead pane reports the pinned root PID. A
+missing PID, incomplete or expired tty proof, or collected pane leaves the
+receipt pending. Preserve the verified shard, pending receipt, and private
+state for controller follow-up.
 
 A failed resume of a locally retired state does not republish or downgrade its
 historical remote receipt. Current failure audits remain unconfirmed until the
@@ -317,7 +355,11 @@ budget ends, continue with the same mode and target using
 Process exit has a separate fast poll. The shared sender has its own bounded
 waits. Exit may end the harness before a sender receipt; the original process
 end and fresh same-session native notice remain mandatory. Offer acceptance
-and DONE remain separate. An attempted successor launch is never automatically
+and DONE remain separate. After releasing its tty holder, a resumed handoff
+can continue when the local transaction has a pane anchor, a recorded exit
+request, and recorded exit verification. The fresh published receipt must
+match the event, session, retired status and exit evidence. An attempted
+successor launch is never automatically
 repeated, including after a crash or
 unconfirmed initial delivery. Inspect the launcher's pane/receipt before any
 deliberate operator recovery. There is no ambiguous-send override or manual

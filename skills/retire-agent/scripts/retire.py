@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -56,8 +57,10 @@ _CLAUDE_MODEL_OPTION = r'--model (?!' + _SESSION_UUID + r' )[A-Za-z0-9][A-Za-z0-
 # In Claude 2.1.332 the header's dim attribute carries onto the joined
 # command line. tmux emits the attribute change on the header only.
 _CLAUDE_EXIT_HEADER = r'^\x1b\[2mResume this session with:[ \t]*\n'
-_TMUX_DEAD_PANE_FORMAT = '#{pane_dead}|#{pane_dead_status}|#{pane_width}|#{t:pane_dead_time}|#{pane_pid}'
+_TMUX_DEAD_PANE_FORMAT = '#{pane_dead}|#{pane_dead_status}|#{pane_width}|#{t:pane_dead_time}'
 _TMUX_DEAD_PANE_PREFIX = 'Pane is dead (status 0, '
+_PTY_HOLD_SECONDS = 2400
+_PTY_PROBE_INTERVAL = 5
 
 
 class Stop(Exception):
@@ -65,6 +68,10 @@ class Stop(Exception):
 
 
 class PaneAbsent(Stop):
+    pass
+
+
+class PtyDeviceChanged(Stop):
     pass
 
 
@@ -172,6 +179,133 @@ def caller_resume_command(harness, session_id, worktree):
     return 'unavailable (unsupported harness)'
 
 
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def process_stat(pid):
+    """Only an absent proc entry establishes absence. Other failures propagate."""
+    try:
+        _, separator, tail = Path(f'/proc/{pid}/stat').read_text().rpartition(')')
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    fields = tail.split()
+    if not separator or len(fields) < 20 or not fields[19].isdigit():
+        raise Stop('unreadable process start identity')
+    return fields[19], fields[0]
+
+
+def live_process_pin(pid):
+    identity = process_stat(pid)
+    if identity is None or identity[1] in ('Z', 'X'):
+        raise Stop('live process identity unavailable')
+    return {'pid': pid, 'start': identity[0], 'boot': boot_id()}
+
+
+def require_process_pin(pin):
+    if (not isinstance(pin, dict) or type(pin.get('pid')) is not int or pin['pid'] <= 0
+            or not isinstance(pin.get('start'), str) or not pin['start'].isdigit()
+            or not isinstance(pin.get('boot'), str) or not pin['boot']):
+        raise Stop('missing trustworthy pre-exit process identity')
+    return pin
+
+
+def process_ended(pin):
+    require_process_pin(pin)
+    if pin['boot'] != boot_id():
+        raise Stop('pinned process boot changed')
+    current = process_stat(pin['pid'])
+    if current is None:
+        return True
+    if current[0] != pin['start']:
+        raise Stop('pinned process PID was reused')
+    return current[1] in ('Z', 'X')
+
+
+def pane_observation(tmux, pane):
+    keys = ('pane_id', 'pane_pid', 'pane_dead', 'pane_tty', 'pid', 'start_time', 'socket_path')
+    fmt = '\t'.join('#{' + key + '}' for key in keys)
+    fmt += '\t' + _TMUX_DEAD_PANE_FORMAT
+    keys += ('dead_metadata',)
+    rows = checked(tmux + ['list-panes', '-a', '-F', fmt], strip=False)
+    for row in rows.splitlines():
+        values = row.split('\t')
+        if values[0] == pane and len(values) == len(keys):
+            return dict(zip(keys, values))
+    raise PaneAbsent('pane disappeared from pinned server')
+
+
+def pty_descriptor(stat_result):
+    if not stat.S_ISCHR(stat_result.st_mode):
+        raise Stop('pane tty is not a character device')
+    return [stat_result.st_dev, stat_result.st_ino, stat_result.st_rdev]
+
+
+def server_tty(anchor):
+    return Path(f"/proc/{anchor['server']['pid']}/root" + anchor['tty'])
+
+
+def verify_pty_device(anchor, device, pane_dead):
+    path = server_tty(anchor)
+    try:
+        current = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        # Closing the master removes the slave name. The open descriptor
+        # still reserves that number in this particular devpts filesystem.
+        if path.parent.stat().st_dev != device[0]:
+            raise PtyDeviceChanged('pinned pane tty device changed')
+        if pane_dead != '1':
+            raise Stop('pinned pane tty device changed')
+    else:
+        if not stat.S_ISCHR(current.st_mode) or pty_descriptor(current) != device:
+            raise PtyDeviceChanged('pinned pane tty device changed')
+
+
+def hold_exit_pty(path, fd, controller_pid):
+    """Inherit one open slave PTY. No reads or writes through that descriptor."""
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    signal.alarm(_PTY_HOLD_SECONDS)
+    expires_at = time.monotonic() + _PTY_HOLD_SECONDS
+    registration_deadline = min(expires_at, time.monotonic() + 3)
+    while True:
+        state = state_record(path.read_text())
+        hold = state.get('exit_pty', {})
+        if hold.get('process', {}).get('pid') == os.getpid():
+            break
+        if time.monotonic() >= registration_deadline:
+            return
+        time.sleep(.05)
+    anchor = state['pane_anchor']
+    if pty_descriptor(os.fstat(fd)) != hold['device']:
+        return
+    next_probe = 0
+    failures = 0
+    while time.monotonic() < expires_at:
+        current = state_record(path.read_text())
+        if current.get('exit_pty') != hold or current.get('exit', {}).get('status') == 'deferred':
+            return
+        if 'exit' not in current and os.getppid() != controller_pid:
+            return
+        if time.monotonic() >= next_probe:
+            try:
+                pane = pane_observation(['tmux', '-S', state['socket']], state['pane'])
+                if (pane['pane_tty'] != anchor['tty'] or pane['pid'] != str(anchor['server']['pid'])
+                        or pane['start_time'] != anchor['server_started']):
+                    return
+                verify_pty_device(anchor, hold['device'], pane['pane_dead'])
+            except (PaneAbsent, PtyDeviceChanged):
+                return
+            except (Stop, OSError, subprocess.SubprocessError):
+                failures += 1
+                if failures >= 3:
+                    return
+            else:
+                failures = 0
+            next_probe = time.monotonic() + _PTY_PROBE_INTERVAL
+        time.sleep(1)
+
+
 def proc(pid):
     try:
         text = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
@@ -198,7 +332,7 @@ def proc(pid):
             if entry.endswith('/@openai/codex/bin/codex.js') or entry.endswith('/@anthropic-ai/claude-code/cli.js'):
                 agent = 'codex' if '@openai/codex/' in entry else 'claude'
         return {'pid': int(pid), 'parent': int(text[1]), 'start': text[19],
-                'agent': agent, 'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+                'agent': agent, 'boot': boot_id(),
                 'wrapper': Path(executable).name == 'node' and agent in ('codex', 'claude'),
                 'native': '/@openai/codex/' in executable and '/vendor/' in executable}
     except (OSError, ValueError, UnicodeError):
@@ -265,6 +399,104 @@ class Retirement:
             if fields[0] == self.args.pane:
                 return fields
         raise PaneAbsent('pane disappeared from pinned server')
+
+    def pin_live_pane(self):
+        pane = pane_observation(self.tmux, self.args.pane)
+        if (pane['pane_dead'] != '0' or not re.fullmatch(r'/dev/pts/[0-9]+', pane['pane_tty'])
+                or not Path(pane['socket_path']).is_absolute()
+                or any(not re.fullmatch(r'[1-9][0-9]*', pane[key])
+                       for key in ('pane_pid', 'pid', 'start_time'))):
+            raise Stop('live pane root, server or tty identity unavailable')
+        anchor = {'root': live_process_pin(int(pane['pane_pid'])), 'server': live_process_pin(int(pane['pid'])),
+                  'server_started': pane['start_time'], 'tty': pane['pane_tty']}
+        return pane['socket_path'], anchor
+
+    def pane_anchor(self):
+        anchor = self.state.get('pane_anchor')
+        if (not isinstance(anchor, dict) or not re.fullmatch(r'/dev/pts/[0-9]+', str(anchor.get('tty')))
+                or not re.fullmatch(r'[1-9][0-9]*', str(anchor.get('server_started')))):
+            raise Stop('handoff pending trustworthy pre-exit pane identity')
+        root = require_process_pin(anchor.get('root'))
+        if str(root['pid']) != self.state['identity']['pane_pid']:
+            raise Stop('recorded pane root identity changed')
+        require_process_pin(anchor.get('server'))
+        return anchor
+
+    def verify_live_pane(self):
+        if self.pin_live_pane() != (self.state['socket'], self.pane_anchor()):
+            raise Stop('live pane root or server identity changed')
+
+    def start_exit_pty_hold(self):
+        anchor = self.pane_anchor()
+        self.verify_live_pane()
+        # Resolve the device in the tmux server's mount namespace.
+        tty = server_tty(anchor)
+        fd = os.open(tty, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            self.verify_live_pane()  # The open descriptor belongs to the pinned live root.
+            device = pty_descriptor(os.fstat(fd))
+            verify_pty_device(anchor, device, '0')
+            holder = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--hold-exit-pty',
+                                       str(self.path), str(fd), str(os.getpid())],
+                                      pass_fds=(fd,), start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.state['exit_pty'] = {'process': live_process_pin(holder.pid), 'fd': fd, 'device': device}
+            self.persist()
+        finally:
+            os.close(fd)
+
+    def verify_exit_pty_hold(self):
+        hold = self.state.get('exit_pty')
+        if not isinstance(hold, dict) or type(hold.get('fd')) is not int or hold['fd'] < 3:
+            raise Stop('handoff pending trustworthy pre-exit tty hold')
+        holder = require_process_pin(hold.get('process'))
+        if process_ended(holder):
+            raise Stop('pre-exit tty hold ended')
+        descriptor = f"/proc/{holder['pid']}/fd/{hold['fd']}"
+        if pty_descriptor(os.stat(descriptor)) != hold.get('device') or process_ended(holder):
+            raise Stop('pre-exit tty hold changed')
+
+    def uses_legacy_pane_identity(self):
+        return 'pane_anchor' not in self.state and 'exit_pty' not in self.state
+
+    def pin_legacy_live_pane(self):
+        socket, anchor = self.pin_live_pane()
+        identity = self.state['identity']
+        root = anchor['root']
+        # The earlier state pinned the harness start, but only the PID of a
+        # separate wrapper root. Only the harness itself can supply both pins.
+        if (socket != self.state['socket'] or str(root['pid']) != identity['pane_pid']
+                or any(identity['process'][key] != value for key, value in root.items())):
+            raise Stop('legacy pre-exit pane root or socket identity changed or incomplete')
+        self.verify_identity()
+        if self.pin_live_pane() != (socket, anchor):
+            raise Stop('live pane root or server identity changed')
+        self.state['pane_anchor'] = anchor
+        self.persist()
+
+    def exit_pane(self):
+        if self.uses_legacy_pane_identity():
+            pane = pane_observation(self.tmux, self.args.pane)
+            if not pane['pane_pid']:
+                raise Stop('legacy exit pending original pane PID or pre-exit tty proof')
+            if pane['pane_pid'] != self.state['identity']['pane_pid']:
+                raise Stop('reported pane root PID differs from the pin')
+            if pane['pane_dead'] == '1' and self.actors(pane['pane_pid']):
+                raise Stop('replacement actor found; exit notice withheld')
+            return pane
+        self.verify_exit_pty_hold()
+        anchor = self.pane_anchor()
+        pane = pane_observation(self.tmux, self.args.pane)
+        if (pane['socket_path'] != self.state['socket'] or pane['pid'] != str(anchor['server']['pid'])
+                or pane['start_time'] != anchor['server_started'] or process_ended(anchor['server'])):
+            raise Stop('pinned tmux server identity changed')
+        if pane['pane_tty'] != anchor['tty']:
+            raise Stop('pane root was replaced')
+        if pane['pane_pid'] and pane['pane_pid'] != str(anchor['root']['pid']):
+            raise Stop('reported pane root PID differs from the pin')
+        verify_pty_device(anchor, self.state['exit_pty']['device'], pane['pane_dead'])
+        self.verify_exit_pty_hold()
+        return pane
 
     def transport_env(self):
         environment = dict(os.environ, SPAWN_TMUX_SOCKET=self.state['socket'])
@@ -383,6 +615,8 @@ class Retirement:
             self.verify_native_session(preserved.get('session_id', 'unknown'))
             if self.state.get('native_session_id') and preserved.get('session_id') != self.state['native_session_id']:
                 raise Stop('handoff verified; shard differs from offered native session ID')
+            self.verify_live_pane()
+            self.verify_exit_pty_hold()
         payload_path = self.path.parent / (self.state['id'] + '-' + phase + '.txt')
         payload_path.write_text(payload)
         payload_path.chmod(0o600)
@@ -753,22 +987,19 @@ class Retirement:
 
     def ended(self):
         original = self.state['identity']['process']
-        current = proc(original['pid'])
-        if current and current['start'] == original['start'] and current['boot'] == original['boot']:
+        if not process_ended(original):
             return False
         for core in original.get('cores', []):
-            remaining = proc(core['pid'])
-            if remaining and remaining['start'] == core['start'] and remaining['boot'] == core['boot']:
+            if not process_ended(core):
                 return False
+        if 'exit' not in self.state:
+            return True  # Prevent input after an independent exit.
+        if not self.uses_legacy_pane_identity() and not process_ended(self.pane_anchor()['root']):
+            return False
         try:
-            fields = self.pane()
+            return self.exit_pane()['pane_dead'] == '1'
         except PaneAbsent:
-            return True  # original process was independently verified ended
-        if fields[1] != self.state['identity']['pane_pid']:
-            raise Stop('pane root identity changed; successor spawn withheld')
-        if self.actors(fields[1]):
-            raise Stop('replacement actor found; successor spawn withheld')
-        return True
+            return False  # An absent pane cannot supply the exit notice.
 
     def exit_notices(self, session_id, *, before=None):
         """Return counts by notice form and whether the model footer verifies.
@@ -785,9 +1016,6 @@ class Retirement:
         command = {'codex': 'codex resume ', 'claude': 'claude --resume '}.get(agent)
         if command is None:
             raise Stop('handoff verified; native exit notice unsupported')
-        fields = self.pane()
-        if fields[1] != self.state['identity']['pane_pid']:
-            raise Stop('pane root identity changed; exit notice withheld')
         frame = checked(self.tmux + ['capture-pane', '-p', '-J', '-S', '-', '-t', self.args.pane], strip=False)
         prefix = (r'^Token usage: [^\n]+\nTo continue this session, run:[ \t]*\n' if agent == 'codex'
                   else r'^Resume this session with:[ \t]*\n')
@@ -819,12 +1047,11 @@ class Retirement:
         # tmux clips its default dead-pane row to the pane width, even with
         # -J. Reconstruct that exact row from tmux's own exit metadata.
         try:
-            dead = checked(self.tmux + ['display-message', '-p', '-t', self.args.pane, _TMUX_DEAD_PANE_FORMAT]).split('|')
+            pane = self.exit_pane()
         except (Stop, OSError, subprocess.SubprocessError):
             return counts, False
-        if len(dead) != 5 or dead[:2] != ['1', '0'] or not dead[2].isdigit() or not dead[3]:
-            return counts, False
-        if dead[4] != pane_pid:
+        dead = pane['dead_metadata'].split('|')
+        if len(dead) != 4 or dead[:2] != ['1', '0'] or not dead[2].isdigit() or not dead[3]:
             return counts, False
         width = int(dead[2])
         if width < len(_TMUX_DEAD_PANE_PREFIX):
@@ -833,12 +1060,17 @@ class Retirement:
         tail = r'(?:[ \t]*\n)*\x1b\[0m' + re.escape(marker) + r'[ \t]*\n(?:[ \t]*\n)*'
         return counts, bool(re.fullmatch(tail, styled[models[-1].end():]))
 
-    def fresh_exit_notice(self, session_id):
+    def exit_requested(self):
         attempt = self.state.get('exit', {})
         requested = ((attempt.get('status') == 'delivered' and attempt.get('receipt') in ('command', 'submitted', 'queued'))
                      or (attempt.get('status') == 'ambiguous' and attempt.get('input_attempted') is True))
         if not requested or type(attempt.get('enters')) is not int or attempt['enters'] < 1:
             return False  # Typed characters or a pre-input deferral are not an exit request.
+        return True
+
+    def fresh_exit_notice(self, session_id):
+        if not self.exit_requested():
+            return False
         baseline = self.state.get('exit_notice')
         if not isinstance(baseline, dict) or baseline.get('session_id') != session_id:
             raise Stop('handoff verified; missing trustworthy pre-request exit notice baseline')
@@ -850,12 +1082,22 @@ class Retirement:
             raise Stop('handoff verified; missing trustworthy pre-request exit notice baseline')
         try:
             counts, model_footer = self.exit_notices(session_id, before=plain_before)
-            # Model evidence from a legacy baseline needs the controller's
-            # attestation on this invocation. The audit record is history.
-            if model_footer and 'model' not in baseline and not self.args.attest_single_harness_pane:
-                raise Stop('Legacy model exit notice requires --attest-single-harness-pane on resume. '
-                           'See the SKILL.md recovery section "An exited Claude pane with an explicit model notice".')
-            return counts['plain'] > plain_before or (model_footer and counts['model'] > model_before)
+            fresh = counts['plain'] > plain_before or (model_footer and counts['model'] > model_before)
+            if not fresh:
+                return False
+            pane_after = self.exit_pane()  # Recheck continuity across the capture commands.
+            if pane_after['pane_dead'] != '1':
+                return False
+            # Legacy model evidence needs the controller's attestation on this
+            # invocation. The audit record is history.
+            if model_footer and 'model' not in baseline:
+                if not self.args.attest_single_harness_pane:
+                    raise Stop('Legacy model exit notice requires --attest-single-harness-pane on resume. '
+                               'See the SKILL.md recovery section "Recover a pending exit on a retained pane".')
+                self.state['attested_single_harness_pane'] = True
+                self.persist()
+                self.audit('single-harness-pane-attested')
+            return True
         except PaneAbsent:
             return False  # Process end without a retained notice is not retirement.
 
@@ -896,8 +1138,12 @@ class Retirement:
             if self.args.caller_shard:
                 raise Stop('caller shard requires deliberate --resume')
             with locked(self.common / 'retirement.lock'):
+                socket, anchor = self.pin_live_pane()
+                self.tmux = ['tmux', '-S', socket]
                 identity = self.identity()
-                socket = checked(self.tmux + ['display-message', '-p', '#{socket_path}'])
+                if (identity['pane_pid'] != str(anchor['root']['pid'])
+                        or self.pin_live_pane() != (socket, anchor)):
+                    raise Stop('live pane root or server identity changed')
                 # The private directory also holds foreign publication receipts.
                 # Only generated event filenames belong to this state protocol.
                 history = [(path, state_record(path.read_text())) for path in directory.glob('*.json')
@@ -910,8 +1156,8 @@ class Retirement:
                         raise Stop('existing attempt requires --resume ' + str(existing))
                 event = uuid.uuid4().hex
                 self.path = directory / (event + '.json')
-                self.state = {'id': event, 'pane': self.args.pane, 'identity': identity, 'socket': socket, 'mode': self.args.mode, 'status': 'requesting'}
-                self.tmux = ['tmux', '-S', socket]
+                self.state = {'id': event, 'pane': self.args.pane, 'identity': identity, 'socket': socket,
+                              'pane_anchor': anchor, 'mode': self.args.mode, 'status': 'requesting'}
                 self.persist()
         self.event_lock = (directory / (self.state['id'] + '.lock')).open('a')
         try:
@@ -944,6 +1190,8 @@ class Retirement:
             attempt = self.state.get(phase, {})
             if attempt.get('status') != 'deferred' or attempt.get('paste_attempted', True):
                 raise Stop('retry is allowed only for proven no-paste deferral')
+            if phase == 'exit' and self.uses_legacy_pane_identity():
+                raise Stop('handoff pending trustworthy pre-exit pane identity')
             if phase == 'exit' and self.ended():
                 raise Stop('original process already ended; no retry into shell/replacement')
             del self.state[phase]
@@ -1041,7 +1289,26 @@ class Retirement:
         session_id = preserved.get('session_id')
         if not isinstance(session_id, str):
             raise Stop('handoff verified; missing native session identity')
+        exit_evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
+                         'exit_notice_session': session_id}
+        if self.args.handoff and record['status'] == 'retired' and 'pane_anchor' in self.state:
+            self.pane_anchor()
+            if not self.exit_requested():
+                raise Stop('published retirement lacks a recorded exit request')
+            if self.state.get('verified_retirement') != exit_evidence:
+                raise Stop('published retirement lacks matching local exit verification')
+            if (self.state['status'] != record['status']
+                    or any(record.get(key) != value for key, value in exit_evidence.items())):
+                raise Stop('published retirement receipt lacks verified exit evidence')
+            self.state.pop('exit_pty', None)
+            self.persist()
+            self.finish_retirement(directory, event)
+            return
         if not self.state.get('exit'):
+            if record['status'] == 'retired':
+                raise Stop('published retirement lacks a recorded exit request')
+            if self.uses_legacy_pane_identity():
+                self.pin_legacy_live_pane()
             if self.ended():
                 raise Stop('handoff verified; original ended before exit request, fresh notice unavailable')
             self.verify_native_session(session_id)
@@ -1051,9 +1318,11 @@ class Retirement:
                     raise Stop('handoff verified; native final marker no longer current')
             if self.state.get('native_session_id') and session_id != self.state['native_session_id']:
                 raise Stop('handoff verified; shard differs from offered native session ID')
+            self.start_exit_pty_hold()
             counts, _ = self.exit_notices(session_id)
             self.state['exit_notice'] = {'session_id': session_id, **counts}
-            self.persist()  # Save only the counts before any exit input, for safe resume.
+            self.verify_live_pane()
+            self.persist()  # Save the counts before any exit input, for safe resume.
             try:
                 self.send('exit', '/exit' if self.state['identity']['process']['agent'] != 'agy' else '/quit')
             except Stop:
@@ -1061,12 +1330,6 @@ class Retirement:
                     raise
                 if self.state['exit']['status'] == 'deferred' and not self.ended():
                     raise Stop('exit deferred before submission; --resume STATE --retry-deferred exit')
-        baseline = self.state.get('exit_notice')
-        if (self.args.attest_single_harness_pane and self.state['identity']['process']['agent'] == 'claude'
-                and isinstance(baseline, dict) and 'before' in baseline and 'model' not in baseline):
-            self.state['attested_single_harness_pane'] = True
-            self.persist()
-            self.audit('single-harness-pane-attested')
         deadline = time.monotonic() + self.args.wait
         while not (self.ended() and self.fresh_exit_notice(session_id)):
             if time.monotonic() >= deadline:
@@ -1074,16 +1337,21 @@ class Retirement:
             time.sleep(.25)
         self.exit_verified = True  # Current process+notice pair, never loaded state authority.
         self.state['status'] = 'retired'
+        self.state['verified_retirement'] = exit_evidence
         self.persist()
         receipt = self.records / self.state['handoff_receipt']
         record = receipt_record(receipt.read_text())
         record['status'] = 'retired'
-        record['process_exit'] = 'original-process-and-recorded-native-core-ended'
-        record['exit_notice_session'] = session_id
+        record.update(exit_evidence)
         record['verified_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
         save(receipt, record)
         self.publish([self.state['handoff_receipt']], index=True)
+        self.state.pop('exit_pty', None)  # The helper releases its PTY after publication.
+        self.persist()
         self.audit('original-exit-confirmed', exit_confirmed=True, shard_path=self.state['shard'])
+        self.finish_retirement(directory, event)
+
+    def finish_retirement(self, directory, event):
         if self.args.handoff:
             if self.state.get('spawn'):
                 raise Stop('successor already attempted; inspect launcher receipt, never respawn')
@@ -1183,4 +1451,10 @@ def main():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 5 and sys.argv[1] == '--hold-exit-pty':
+        try:
+            hold_exit_pty(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
+        except (Stop, OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            sys.exit(2)
+        sys.exit(0)
     sys.exit(main())

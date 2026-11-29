@@ -134,11 +134,14 @@ exit, match the immutable shard UUID to that offered ID and the pinned process:
 Codex uses its unique writable CLI rollout descriptor, which only a session
 running in its own process holds (not a client of the app-server daemon); Claude uses its
 per-process session pointer with start/boot identity. Missing or conflicting
-bindings leave the handoff pending without exit input. Verify all pinned
-original processes ended and a fresh native resume notice
-names the immutable shard's same session UUID; an exit transport result alone is
-insufficient. Never kill a session. Do not stop unrelated services or delete
-worktrees, branches, transcripts, or another actor's files.
+bindings leave the handoff pending without exit input. Verify that the pinned
+agent, native cores and pane root have ended, and that the same retained dead
+pane shows a fresh native notice for the immutable shard's UUID. The script
+pins the live server and pane and holds the original Linux PTY across exit
+and resume. Use a pane configured to remain available after exit. A live
+wrapper shell leaves verification pending. Never kill a session. Do not stop
+unrelated services or delete worktrees, branches, transcripts, or another
+actor's files.
 After verified process exit, collect verified owned resources and empty
 childless shells; distinguish a shell from the agent process and preserve any
 active work or unknown child. Record collection receipts in the existing
@@ -190,52 +193,56 @@ still ends `DONE not observed`, the suffix is another unmeasured form. Capture
 the rows from the marker down, sanitize them into a fixture, and fix the
 recognizer. Do not rerun the resume until something has changed.
 
-### An exited Claude pane with an explicit model notice
+### Recover a pending exit on a retained pane
 
 For an ordinary retirement, confirm these facts read-only before resuming.
 
-- The installed skill recognizes `claude --model MODEL --resume UUID`, and
-  the private receipt is `pending-exit` for the published shard.
+- The installed skill recognizes the native exit notice in the retained pane,
+  and the private receipt is `pending-exit` for the published shard.
 - The existing state records a submitted exit request or an ambiguous request
-  with actual input, a positive Enter count, and a pre-request count for the
+  with actual input, a positive Enter count, and pre-request counts for the
   shard's session UUID. The request targeted the live pinned process, and
-  all pinned original processes have ended. This recovery covers Claude
-  launched as the pane root. The pinned harness PID must equal the recorded
-  pane-root PID. With a shell or wrapper as the root, the model notice
-  leaves the receipt pending.
-- The retained dead pane is on the recorded socket and still reports the
-  pinned pane PID in its exit metadata. Its final native model notice names
-  the immutable shard's UUID and is followed by tmux's own status-0
-  dead-pane row. For a state with a model baseline, the current same-session
-  model count exceeds that saved count.
+  all pinned original processes and the pane root have ended.
+- For a state with a tty hold, verify the pre-exit pane identity and holder
+  record. On the recorded server, the same pane is dead and its tty matches the held
+  descriptor. Its native notice names the immutable shard's UUID, and the
+  count for that form exceeds its saved count. Claude's explicit-model
+  notice requires Claude to be the pinned pane root and to be followed by
+  the matching status-0 row from tmux. A reported dead-pane PID must match
+  the pinned root PID.
 
-For a state with a model baseline, run `scripts/retire.sh %PANE --resume STATE`
-once. The flag below has no effect on such a state.
+Run `scripts/retire.sh %PANE --resume STATE` once. It re-verifies the published
+handoff and current exit evidence through observation before publishing the
+retired receipt.
 
-A legacy state has no `model` baseline. Before attesting, confirm that the
-launcher created this pane for this lane, the harness was the pinned pane
-root, and the dead-pane metadata reports that pinned PID. Confirm that the
-pane was never reused for another invocation. Its start command must be
-the harness invocation and its scrollback must hold exactly one notice for
-the session. The controller is responsible for establishing that history.
-The code cannot verify that the pane hosted a single invocation.
+The transaction's helper holds the terminal for at most 40 minutes from
+startup. This covers the maximum 30-minute wait and leaves time for exit
+transport and publication. It releases the descriptor after publication,
+a proven deferral, a controller exit before any attempt was recorded, loss
+of the state or pane identity, or three consecutive failed tmux probes.
+An expired holder leaves the transaction pending.
 
-Once those facts are established, run
+A legacy state has no `model` baseline. To recover it with a Claude model
+notice, first confirm the held tty proof or the older dead-pane PID proof.
+Check the launcher record
+and start command to establish that this pane was created for the lane and
+held only the pinned harness invocation. Its scrollback must hold exactly
+one notice for the session. Then run
 `scripts/retire.sh %PANE --resume STATE --attest-single-harness-pane` once.
-The flag permits a zero legacy model baseline for this resume and records
-the attestation in private state. A future resume still requires the flag
-when relying on legacy model evidence. Without the attestation, the legacy
-model notice leaves the receipt pending.
-
-Both resume forms re-verify the published handoff and current evidence
-before publishing the retired receipt. They send no exit input.
+The flag permits a zero model baseline on that invocation and records a
+private attestation when the model evidence verifies. Supply the flag on each
+resume that relies on legacy model evidence.
 
 Claude can clear the screen at exit and leave just the final notice. If the
-saved model count included a quoted block that vanished, the single genuine
-notice can leave the count unchanged. The receipt stays pending. There is no
-supported recovery when the pane has been collected or when tmux retains it
-without the original pane PID. In these cases preserve the published shard,
-pending receipt, and private transaction state.
+saved model count included a quoted model block that vanished, the single
+genuine notice can leave the count unchanged. The receipt stays pending.
+
+States written before the pane and tty proof was introduced can use the
+original verification when the retained dead pane still reports the pinned
+root PID. If tmux reports an empty PID, or the pane or a recorded tty holder
+is gone, preserve the published shard, pending receipt, and private state.
+Record the missing evidence in the controller record. The shard's verified
+resume command remains available to recover work.
 
 ## Repair verification
 

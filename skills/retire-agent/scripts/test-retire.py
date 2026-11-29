@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Behavioral tests; isolated tmux server, local bare private Git, no models/network."""
+from contextlib import contextmanager
 import json
 import importlib.util
 import html
@@ -41,7 +42,6 @@ CLAUDE_PLAIN_NOTICE = 'Resume this session with:\nclaude --resume ' + FIXTURE_SE
 ATTEST_SINGLE_HARNESS_PANE = '--attest-single-harness-pane'
 TMUX_DEAD_TIME = 'Fri Jan  1 00:00:00 2021'
 TMUX_DEAD_ROW = '\x1b[0mPane is dead (status 0, ' + TMUX_DEAD_TIME + ')\n'
-RETAINED_PANE_PID_REQUIRED = 'retained dead pane has no pane_pid; run this gate on a tmux that retains it, such as 3.6a'
 
 
 def claude_hint_rows(mode, event, disposition):
@@ -388,6 +388,9 @@ def terminal(directory, mode):
                                     clear = '\x1b[2J\x1b[3J\x1b[H' if narrow or mode.endswith('with-quote') else '\r\n\x1b[J'
                                     sys.stdout.write(clear + notice)
                                     sys.stdout.flush()
+                                    if mode in ('claude', 'claude-ghost'):
+                                        # Exercise the shared sender's live command receipt too.
+                                        time.sleep(.15)
                                 return
                         else:
                             (directory / 'delivered-offer.bin').write_bytes(payload.encode())
@@ -588,7 +591,8 @@ class Tests(unittest.TestCase):
         self.server_env = dict(os.environ, HOME=str(self.directory / 'actor-home'),
                                HISTFILE=str(self.directory / 'actor-home/history'))
         self.label = 'retire-test-' + uuid.uuid4().hex
-        self.tmux = ['tmux', '-L', self.label]
+        self.tmux = ['tmux', '-L', self.label, '-f', '/dev/null']
+        self.server_identity = None
         self.repo = self.directory / 'repo'
         self.command('git', 'init', '--bare', str(self.directory / 'remote.git'))
         self.command('git', 'init', '-b', 'master', str(self.repo))
@@ -658,7 +662,7 @@ class Tests(unittest.TestCase):
                     except (ProcessLookupError, FileNotFoundError):
                         pass
         refresh_owned()
-        subprocess.run(self.tmux + ['kill-server'], capture_output=True)
+        self.release_server()
         deadline = time.monotonic() + 4
         while True:
             refresh_owned()  # Include actors enrolled during server shutdown.
@@ -681,7 +685,23 @@ class Tests(unittest.TestCase):
     def git(self, *args):
         return self.command('git', '-C', str(self.repo), *args)
 
-    def actor(self, mode='done', node=False, relative=False, retain_dead=False):
+    def release_server(self):
+        server = subprocess.run(self.tmux + ['display-message', '-p', '#{pid} #{start_time}'],
+                                text=True, capture_output=True, env=self.server_env, timeout=5)
+        if server.returncode == 0:
+            self.assertEqual(server.stdout.strip(), self.server_identity)
+            self.command(*self.tmux, 'kill-server')
+        self.server_identity = None
+
+    def new_fixture_pane(self, *options):
+        pane, server = self.command(*self.tmux, 'new-session', '-d', '-P',
+                                    '-F', '#{pane_id} #{pid} #{start_time}', *options).split(' ', 1)
+        if self.server_identity is not None:
+            self.assertEqual(server, self.server_identity)
+        self.server_identity = server
+        return pane
+
+    def actor(self, mode='done', node=False, relative=False, retain_dead=True):
         (self.directory / 'terminal.json').unlink(missing_ok=True)
         fixture = Path(__file__).resolve()
         if node:
@@ -694,12 +714,12 @@ class Tests(unittest.TestCase):
             if relative:
                 fixture = Path('codex')
         command = shlex.join([sys.executable, str(fixture), '--terminal', str(self.directory), mode])
-        # argv[0] is the harness identity. Most fixtures return to a shell.
+        # argv[0] is the harness identity. The optional shell tests refusal.
         inner = 'exec -a ' + ('node' if node else ('claude' if mode.startswith('claude') else 'codex')) + ' ' + command
         outer = fixture_command(self.directory, inner, keep_shell=not retain_dead)
         options = ['-c', str(self.directory)] if relative else []
         width = str(CLAUDE_HINT_WIDTH) if 'claude-hint' in mode else '240'
-        pane = self.command(*self.tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-x', width, '-y', '40', *options, outer)
+        pane = self.new_fixture_pane('-x', width, '-y', '40', *options, outer)
         if retain_dead:
             self.command(*self.tmux, 'set-option', '-w', '-t', pane, 'remain-on-exit', 'on')
         self.pane = pane
@@ -995,14 +1015,14 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.observed()['exit_enters'], 1)
 
-    def test_retire_exit_to_shell_and_path_only_commit(self):
+    def test_codex_retires_dead_pane_and_path_only_commit(self):
         self.actor()
         (self.repo / 'unrelated').write_text('preserve staged content')
         self.git('add', 'unrelated')
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads((self.directory / 'exit-order.json').read_text())['receipt_before_exit'])
-        self.assertIn('bash', self.command(*self.tmux, 'list-panes', '-a', '-F', '#{pane_current_command}'))
+        self.assert_retained_dead_pane()
         self.assertIn('A  unrelated', self.git('status', '--short'))
         self.assertNotIn('unrelated', self.git('ls-tree', '-r', '--name-only', 'origin/master'))
         path, state = self.state()
@@ -1305,7 +1325,7 @@ class Tests(unittest.TestCase):
     def test_claude_model_exit_notice_retires_dead_pane(self):
         self.actor('claude-model-exit-notice', retain_dead=True)
         result = self.invoke()
-        self.require_retained_dead_pane_identity(result)
+        self.assert_retained_dead_pane()
         self.assertEqual(result.returncode, 0, result.stderr)
         state = self.state()[1]
         self.assertEqual(state['status'], 'retired')
@@ -1315,7 +1335,7 @@ class Tests(unittest.TestCase):
     def claude_model_exit_cleared_quote_pending(self):
         self.actor('claude-model-exit-notice-with-quote', retain_dead=True)
         stuck = self.invoke()
-        self.require_retained_dead_pane_identity(stuck)
+        self.assert_retained_dead_pane()
         self.assertEqual(stuck.returncode, 2, stuck.stderr)
         self.assertIn('retirement pending original process end and fresh same-session exit notice', stuck.stderr)
         path, pending = self.state()
@@ -1331,8 +1351,27 @@ class Tests(unittest.TestCase):
         path, pending, receipt_path = self.claude_model_exit_cleared_quote_pending()
         # Store the pre-change representation of the same captured baseline.
         pending['exit_notice'] = {'session_id': FIXTURE_SESSION, 'before': pending['exit_notice']['plain']}
+        del pending['pane_anchor']
+        holder = pending.pop('exit_pty')['process']
         path.write_text(json.dumps(pending))
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
         return path, pending, receipt_path
+
+    def invoke_legacy_claude_resume(self, path, state, *options):
+        # Exercise the old PID format on both servers, preserving it if present.
+        pane_root = str(state['identity']['process']['pid'])
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            index = keys.index("pane_pid")\n'
+                                f'            values[index] = values[index] or {pane_root!r}\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            return self.invoke('--resume', str(path), *options)
+
+    def test_legacy_exit_without_reported_pid_stays_pending(self):
+        path, pending, _ = self.legacy_claude_model_exit_pending()
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            values[keys.index("pane_pid")] = ""\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, pending, 'legacy exit pending original pane PID')
 
     def test_legacy_claude_model_exit_resume_requires_attestation(self):
         path, pending, receipt_path = self.legacy_claude_model_exit_pending()
@@ -1342,7 +1381,7 @@ class Tests(unittest.TestCase):
                 if previously_attested:
                     pending['attested_single_harness_pane'] = True
                     path.write_text(json.dumps(pending))
-                resumed = self.invoke('--resume', str(path))
+                resumed = self.invoke_legacy_claude_resume(path, pending)
                 self.assertEqual(resumed.returncode, 2, resumed.stderr)
                 self.assertIn(ATTEST_SINGLE_HARNESS_PANE, resumed.stderr)
                 self.assertIn('SKILL.md recovery section', resumed.stderr)
@@ -1354,7 +1393,7 @@ class Tests(unittest.TestCase):
 
     def test_stuck_claude_model_exit_recovers_with_attested_resume(self):
         path, pending, receipt_path = self.legacy_claude_model_exit_pending()
-        resumed = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        resumed = self.invoke_legacy_claude_resume(path, pending, ATTEST_SINGLE_HARNESS_PANE)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         state = self.state()[1]
         self.assertEqual(state['status'], 'retired')
@@ -1368,6 +1407,384 @@ class Tests(unittest.TestCase):
         self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
         self.assertIn('single-harness-pane-attested', [row['action'] for row in ledger])
         self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def pending_fresh_exit_notice(self, mode='claude-model-exit-notice'):
+        self.actor(mode)
+        before = '        self.exit_verified = True  # Current process+notice pair, never loaded state authority.'
+        entry = self.instrument(before, '        raise Stop("fixture held publication")\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('fixture held publication', result.stderr)
+        self.assert_retained_dead_pane()
+        return self.state()
+
+    def assert_pending_exit_resume(self, path, state, reason):
+        result = self.invoke('--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertEqual(self.state()[1]['exit'], state['exit'])
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'pending-exit')
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def legacy_pre_exit_state(self):
+        before = '            self.start_exit_pty_hold()'
+        entry = self.instrument(before, '            raise Stop("fixture stopped before exit")\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            stopped = self.invoke()
+        self.assertEqual(stopped.returncode, 2, stopped.stderr)
+        self.assertIn('fixture stopped before exit', stopped.stderr)
+        path, state = self.state()
+        self.assertIn('handoff_receipt', state)
+        self.assertNotIn('exit', state)
+        self.assertNotIn('exit_pty', state)
+        anchor = state.pop('pane_anchor')
+        path.write_text(json.dumps(state))
+        return path, state, anchor
+
+    def test_legacy_pre_exit_resume_pins_original_live_root(self):
+        self.actor()
+        path, state, anchor = self.legacy_pre_exit_state()
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.state()[1]['pane_anchor'], anchor)
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'retired')
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def test_legacy_pre_exit_resume_refuses_changed_pane_root(self):
+        self.actor()
+        path, state, _ = self.legacy_pre_exit_state()
+        self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane, 'exec sleep 30')
+        replacement = self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_pid}')
+        self.assertNotEqual(replacement, state['identity']['pane_pid'])
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('legacy pre-exit pane root or socket identity changed or incomplete', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def test_legacy_pre_exit_resume_requires_recorded_pane_root_start(self):
+        self.actor(retain_dead=False)
+        path, state, anchor = self.legacy_pre_exit_state()
+        self.assertNotEqual(state['identity']['process']['pid'], anchor['root']['pid'])
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('legacy pre-exit pane root or socket identity changed or incomplete', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def test_legacy_deferred_exit_cannot_acquire_a_new_anchor(self):
+        self.actor()
+        path, state, _ = self.legacy_pre_exit_state()
+        state['exit'] = {'status': 'deferred', 'paste_attempted': False}
+        path.write_text(json.dumps(state))
+        resumed = self.invoke('--resume', str(path), '--retry-deferred', 'exit')
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('trustworthy pre-exit pane identity', resumed.stderr)
+        self.assertEqual(self.state()[1], state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def assert_reported_pane_root_mismatch(self, mode):
+        path, state = self.pending_fresh_exit_notice(mode)
+        before = '            return dict(zip(keys, values))'
+        entry = self.instrument(before, '            values[keys.index("pane_pid")] = "1"\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'reported pane root PID differs from the pin')
+
+    def test_plain_codex_exit_rejects_mismatched_reported_pid(self):
+        self.assert_reported_pane_root_mismatch('done')
+
+    def test_plain_claude_exit_rejects_mismatched_reported_pid(self):
+        self.assert_reported_pane_root_mismatch('claude')
+
+    def test_exit_rejects_changed_server_tty_device(self):
+        path, state = self.pending_fresh_exit_notice()
+        before = 'def verify_pty_device(anchor, device, pane_dead):'
+        entry = self.instrument(before, before + '\n    device = [device[0] + 1, *device[1:]]')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'pinned pane tty device changed')
+
+    def test_killed_holder_refuses_dead_respawn_with_reused_tty(self):
+        path, state = self.pending_fresh_exit_notice()
+        holder = state['exit_pty']['process']
+        pin = os.pidfd_open(holder['pid'])
+        try:
+            self.assertEqual(process_token(holder['pid']), holder)
+            signal.pidfd_send_signal(pin, signal.SIGTERM)
+            self.wait_for(lambda: process_token(holder['pid']) != holder)
+        finally:
+            os.close(pin)
+        notice = CLAUDE_MODEL_NOTICE_HEADER + '\n' + CLAUDE_MODEL_NOTICE_COMMAND + '\x1b[0m\n'
+        reserved = []
+        try:
+            for _ in range(20):
+                self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane,
+                             'sleep .4; printf %s ' + shlex.quote(notice))
+                tty = self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_tty}')
+                if tty == state['pane_anchor']['tty']:
+                    break
+                # Keep any earlier free slot occupied while retrying allocation.
+                reserved.append(os.open(tty, os.O_RDONLY | os.O_NOCTTY))
+                time.sleep(.05)
+            self.assertEqual(tty, state['pane_anchor']['tty'])
+            self.wait_for(lambda: self.command(*self.tmux, 'display-message', '-p',
+                                              '-t', self.pane, '#{pane_dead}') == '1')
+            self.assertIn(CLAUDE_MODEL_NOTICE_COMMAND, self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+            self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+        finally:
+            for fd in reserved:
+                os.close(fd)
+
+    def test_replaced_holder_identity_stays_pending(self):
+        path, state = self.pending_fresh_exit_notice()
+        with self.pause_pty_holder(state):
+            changed = json.loads(path.read_text())
+            pin = changed['exit_pty']['process']
+            pin['start'] = str(int(pin['start']) + 1)
+            path.write_text(json.dumps(changed))
+            self.assert_pending_exit_resume(path, state, 'pinned process PID was reused')
+
+    def test_holder_boot_mismatch_stays_pending(self):
+        path, state = self.pending_fresh_exit_notice()
+        with self.pause_pty_holder(state):
+            changed = json.loads(path.read_text())
+            changed['exit_pty']['process']['boot'] = 'different-boot'
+            path.write_text(json.dumps(changed))
+            self.assert_pending_exit_resume(path, state, 'pinned process boot changed')
+
+    def test_holder_releases_on_proven_exit_deferral(self):
+        self.actor('claude-exit-draft')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        state = self.state()[1]
+        holder = state['exit_pty']['process']
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertEqual(state['exit']['status'], 'deferred')
+        self.assertFalse(state['exit']['input_attempted'])
+        self.assertEqual(state['exit']['enters'], 0)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'pending-exit')
+
+    def test_holder_releases_when_controller_dies_before_exit_attempt(self):
+        self.actor()
+        before = "            try:\n                self.send('exit',"
+        entry = self.instrument(before, '            os._exit(3)\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        state = self.state()[1]
+        holder = state['exit_pty']['process']
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertNotIn('exit', state)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'handoff-verified')
+
+    def assert_holder_expires_with_inherited_blocked_alarm(self, *, suppress_alarm=False):
+        before = '                                      pass_fds=(fd,), start_new_session=True,'
+        entry = self.instrument(before, before + '\n'
+                                '                                      preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM}),')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = '    signal.signal(signal.SIGALRM, signal.SIG_DFL)'
+            entry = self.instrument(before, '    inherited_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())\n' + before)
+        bound = 4
+        observation = self.directory / 'holder-alarm.json'
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = '    signal.alarm(_PTY_HOLD_SECONDS)'
+            after = (f'    _PTY_HOLD_SECONDS = {bound}\n'
+                     '    current_mask = signal.pthread_sigmask(signal.SIG_BLOCK, set())\n'
+                     f'    Path({str(observation)!r}).write_text(json.dumps([time.monotonic(),\n'
+                     '        signal.SIGALRM in inherited_mask, signal.SIGALRM in current_mask]))\n')
+            entry = self.instrument(before, after if suppress_alarm else after + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            path, state = self.pending_fresh_exit_notice()
+        started, inherited_blocked, still_blocked = json.loads(observation.read_text())
+        self.assertTrue(inherited_blocked)
+        self.assertFalse(still_blocked)
+        holder = state['exit_pty']['process']
+        descriptor = Path(f"/proc/{holder['pid']}/fd/{state['exit_pty']['fd']}")
+        self.assertEqual(process_token(holder['pid']), holder)
+        self.assertTrue(descriptor.is_symlink())
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertFalse(descriptor.is_symlink())
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, bound - .05)
+        self.assertLess(elapsed, bound + 1.5)
+        self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+
+    def test_holder_expiry_unblocks_inherited_alarm(self):
+        self.assert_holder_expires_with_inherited_blocked_alarm()
+
+    def test_holder_expiry_uses_monotonic_deadline_without_alarm(self):
+        self.assert_holder_expires_with_inherited_blocked_alarm(suppress_alarm=True)
+
+    def holder_device_probe_pending(self, fault, fault_source):
+        before = '_PTY_PROBE_INTERVAL = 5'
+        entry = self.instrument(before, '_PTY_PROBE_INTERVAL = 1')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            before = 'def verify_pty_device(anchor, device, pane_dead):'
+            entry = self.instrument(before, before + '\n'
+                                    '    if sys.argv[1] == "--hold-exit-pty" and pane_dead == "1":\n'
+                                    f'        if Path({str(fault)!r}).exists():\n' + fault_source)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            return self.pending_fresh_exit_notice()
+
+    def test_holder_releases_on_confirmed_device_mismatch(self):
+        fault = self.directory / 'holder-device-mismatch'
+        path, state = self.holder_device_probe_pending(fault, '            device = [device[0] + 1, *device[1:]]')
+        holder = state['exit_pty']['process']
+        descriptor = Path(f"/proc/{holder['pid']}/fd/{state['exit_pty']['fd']}")
+        self.assertEqual(process_token(holder['pid']), holder)
+        self.assertTrue(descriptor.is_symlink())
+        fault.touch()
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assertFalse(descriptor.is_symlink())
+        self.assert_pending_exit_resume(path, state, 'pre-exit tty hold ended')
+
+    def test_holder_retries_transient_device_probe_failure(self):
+        fault = self.directory / 'holder-device-transient'
+        failed = self.directory / 'holder-device-failed'
+        retried = self.directory / 'holder-device-retried'
+        path, state = self.holder_device_probe_pending(
+            fault, f'            if not Path({str(failed)!r}).exists():\n'
+            f'                Path({str(failed)!r}).touch()\n'
+            '                raise PermissionError("fixture transient device probe")\n'
+            f'            Path({str(retried)!r}).touch()')
+        holder = state['exit_pty']['process']
+        fault.touch()
+        self.wait_for(retried.exists)
+        self.assertEqual(process_token(holder['pid']), holder)
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    @contextmanager
+    def pause_pty_holder(self, state):
+        # A descheduled holder keeps its descriptor open during the control action.
+        holder = state['exit_pty']['process']
+        pidfd = os.pidfd_open(holder['pid'])
+        try:
+            self.assertEqual(process_token(holder['pid']), holder)
+            signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+            try:
+                yield
+            finally:
+                signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+        finally:
+            os.close(pidfd)
+
+    def test_respawn_before_exit_request_is_refused(self):
+        self.actor('stable-draft')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        path, state = self.state()
+        self.assertNotIn('exit', state)
+        self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane, 'exec sleep 30')
+        script = self.instrument(
+            '        self.private()  # No control send to an unverified destination.',
+            '        self.path = Path(self.args.resume)\n'
+            '        self.load_resume()\n'
+            '        self.start_exit_pty_hold()\n'
+            '        return',
+        )
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(script)}):
+            result = self.invoke('--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('live pane root or server identity changed', result.stderr)
+        self.assertNotIn('exit_pty', self.state()[1])
+
+    def test_dead_respawn_with_same_notice_is_refused(self):
+        path, state = self.pending_fresh_exit_notice()
+        notice = CLAUDE_MODEL_NOTICE_HEADER + '\n' + CLAUDE_MODEL_NOTICE_COMMAND + '\x1b[0m\n'
+        with self.pause_pty_holder(state):
+            self.command(*self.tmux, 'respawn-pane', '-k', '-t', self.pane,
+                         'printf %s ' + shlex.quote(notice))
+            self.wait_for(lambda: self.command(*self.tmux, 'display-message', '-p',
+                                              '-t', self.pane, '#{pane_dead}') == '1')
+            self.assertIn(CLAUDE_MODEL_NOTICE_COMMAND, self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+            self.assert_pending_exit_resume(path, state, 'pane root was replaced')
+
+    def test_different_pane_on_same_server_is_refused(self):
+        path, state = self.pending_fresh_exit_notice()
+        replacement = self.new_fixture_pane('exec sleep 30')
+        with self.pause_pty_holder(state):
+            self.command(*self.tmux, 'kill-pane', '-t', self.pane)
+            self.assertNotEqual(replacement, self.pane)
+            self.assert_pending_exit_resume(path, state, 'pending original process end and fresh same-session exit notice')
+
+    def test_new_tmux_server_at_same_socket_is_refused(self):
+        path, state = self.pending_fresh_exit_notice()
+        original_pane = self.pane
+        with self.pause_pty_holder(state):
+            self.release_server()
+            self.actor('hold')
+            self.assertEqual(self.pane, original_pane)
+            self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '#{socket_path}'), state['socket'])
+            result = self.invoke('--resume', str(path))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('pinned tmux server identity changed', result.stderr)
+            self.assertEqual(self.observed()['pastes'], 0)
+            receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+            self.assertEqual(receipt['status'], 'pending-exit')
+
+    def test_reused_pid_cannot_prove_exit(self):
+        path, state = self.pending_fresh_exit_notice()
+        original = state['identity']['process']
+        before = '    """Only an absent proc entry establishes absence. Other failures propagate."""'
+        entry = self.instrument(before, before + f'\n    if pid == {original["pid"]}:\n'
+                                f'        return {str(int(original["start"]) + 1)!r}, "Z"')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'pinned process PID was reused')
+
+    def test_live_wrapper_is_pending_after_actor_exit(self):
+        self.actor(retain_dead=False)
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        path, state = self.state()
+        self.assertIsNone(process_token(state['identity']['process']['pid']))
+        root = state['pane_anchor']['root']
+        self.assertEqual(process_token(root['pid']), root)
+        self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_dead}'), '0')
+        self.assert_pending_exit_resume(path, state, 'pending original process end and fresh same-session exit notice')
+
+    def test_process_end_still_requires_dead_pane(self):
+        path, state = self.pending_fresh_exit_notice()
+        before = '        return pane\n\n    def transport_env'
+        entry = self.instrument(before, '        pane["pane_dead"] = "0"\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'pending original process end and fresh same-session exit notice')
+
+    def test_exit_capture_requires_pane_still_dead(self):
+        path, state = self.pending_fresh_exit_notice()
+        before = '            pane_after = self.exit_pane()  # Recheck continuity across the capture commands.'
+        entry = self.instrument(before, before + '\n            pane_after["pane_dead"] = "0"')
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            self.assert_pending_exit_resume(path, state, 'pending original process end and fresh same-session exit notice')
+
+    def test_legacy_pending_exit_without_pre_exit_pin_is_refused(self):
+        path, state = self.pending_fresh_exit_notice()
+        with self.pause_pty_holder(state):
+            missing_hold = dict(state)
+            del missing_hold['exit_pty']
+            path.write_text(json.dumps(missing_hold))
+            self.assert_pending_exit_resume(path, state, 'trustworthy pre-exit tty hold')
+            missing_anchor = dict(state)
+            del missing_anchor['pane_anchor']
+            path.write_text(json.dumps(missing_anchor))
+            self.assert_pending_exit_resume(path, state, 'trustworthy pre-exit pane identity')
+
+    def test_empty_process_start_cannot_prove_exit(self):
+        path, state = self.pending_fresh_exit_notice()
+        state['identity']['process']['start'] = ''
+        path.write_text(json.dumps(state))
+        self.assert_pending_exit_resume(path, state, 'trustworthy pre-exit process identity')
+
+    def assert_retained_dead_pane(self):
+        observation = self.command(*self.tmux, 'list-panes', '-a', '-F', '#{pane_id} #{pane_dead}')
+        self.assertIn(self.pane + ' 1', observation.splitlines())
 
     def test_modern_claude_model_exit_ignores_attestation(self):
         for attest in (False, True):
@@ -1384,6 +1801,20 @@ class Tests(unittest.TestCase):
         self.assertNotIn('attested_single_harness_pane', state)
         self.assertEqual(self.observed()['exit_enters'], 1)
 
+    def test_modern_claude_model_exit_does_not_record_attestation(self):
+        path, _ = self.pending_fresh_exit_notice()
+        result = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('attested_single_harness_pane', self.state()[1])
+
+    def test_legacy_claude_plain_exit_ignores_attestation(self):
+        path, pending = self.pending_fresh_exit_notice(mode='claude')
+        pending['exit_notice'] = {'session_id': FIXTURE_SESSION, 'before': pending['exit_notice']['plain']}
+        path.write_text(json.dumps(pending))
+        result = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('attested_single_harness_pane', self.state()[1])
+
     def test_attest_single_harness_pane_requires_resume(self):
         self.pane = FIXTURE_PANE
         result = self.invoke(ATTEST_SINGLE_HARNESS_PANE)
@@ -1399,10 +1830,11 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(pending['identity']['pane_pid'], different_pid)
         pending['identity']['pane_pid'] = different_pid
         path.write_text(json.dumps(pending))
-        result = self.invoke('--resume', str(path), ATTEST_SINGLE_HARNESS_PANE)
+        result = self.invoke_legacy_claude_resume(path, pending, ATTEST_SINGLE_HARNESS_PANE)
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('pane root identity changed', result.stderr)
+        self.assertIn('reported pane root PID differs from the pin', result.stderr)
         self.assertEqual(self.git('show', receipt_path), prior_receipt)
+        self.assertNotIn('attested_single_harness_pane', self.state()[1])
         self.assertEqual(self.observed()['exit_enters'], 1)
 
     def test_claude_model_exit_cleared_quote_can_mask_real_notice(self):
@@ -1414,7 +1846,7 @@ class Tests(unittest.TestCase):
     def run_wrapped_claude_model_exit(self, mode, suffix):
         self.actor(mode, retain_dead=True)
         result = self.invoke()
-        self.require_retained_dead_pane_identity(result)
+        self.assert_retained_dead_pane()
         capture = [*self.tmux, 'capture-pane', '-p', '-t', self.pane]
         notice = CLAUDE_MODEL_NOTICE_COMMAND + suffix
         self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_width}'), '40')
@@ -1449,16 +1881,6 @@ class Tests(unittest.TestCase):
         self.assertNotIn('exit', state)
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
-    def require_retained_dead_pane_identity(self, result):
-        dead, pid = self.command(*self.tmux, 'display-message', '-p', '-t', self.pane,
-                                 '#{pane_dead}|#{pane_pid}').split('|')
-        self.assertEqual(dead, '1', result.stderr)
-        if not pid:
-            # tmux 3.8 can retain the screen while dropping the pinned PID.
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertIn('pane root identity changed', result.stderr)
-            self.fail(RETAINED_PANE_PID_REQUIRED)
-        self.assertEqual(pid, self.state()[1]['identity']['pane_pid'])
 
     def model_notice_observer(self, pane=FIXTURE_PANE, agent='claude'):
         script = Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh'))).with_name('retire.py')
@@ -1470,13 +1892,16 @@ class Tests(unittest.TestCase):
         observer.state = {'identity': {'pane_pid': '123', 'process': {'agent': agent, 'pid': 123}},
                           'exit': {'status': 'ambiguous', 'input_attempted': True, 'enters': 1},
                           'exit_notice': {'session_id': FIXTURE_SESSION, 'before': 0}}
+        observer.exit_pane = lambda: {'pane_dead': '1'}
+        observer.persist = lambda: None
+        observer.audit = lambda *_: None
         return module, observer
 
     def claude_model_notice_fresh(self, command=CLAUDE_MODEL_NOTICE_COMMAND, header=CLAUDE_MODEL_NOTICE_HEADER,
                                   before=0, model_before=None, tail='', opening='', agent='claude',
-                                  styled_error=None, dead_metadata='1|0|240|' + TMUX_DEAD_TIME + '|123',
+                                  styled_error=None, dead_metadata='1|0|240|' + TMUX_DEAD_TIME,
                                   dead_row=TMUX_DEAD_ROW, plain_capture=None, process_pid=123, metadata_error=None,
-                                  attest=True):
+                                  reported_pid='123', attest=True):
         module, observer = self.model_notice_observer(agent=agent)
         observer.args.attest_single_harness_pane = attest
         observer.state['identity']['process']['pid'] = process_pid
@@ -1484,16 +1909,18 @@ class Tests(unittest.TestCase):
             observer.state['exit_notice']['before'] = before
         else:
             observer.state['exit_notice'] = {'session_id': FIXTURE_SESSION, 'plain': before, 'model': model_before}
-        observer.pane = lambda: [FIXTURE_PANE, '123', 'owned', '/owned']
         styled = opening + header + '\n' + command + '\n' + tail + '\n' + dead_row
         if plain_capture is None:
             plain_capture = re.sub(r'\x1b\[[0-9;]*m', '', styled)
 
+        def observe_pane():
+            if metadata_error is not None:
+                raise metadata_error
+            return {'pane_dead': '1', 'pane_pid': reported_pid, 'dead_metadata': dead_metadata}
+
+        observer.exit_pane = observe_pane
+
         def capture(args, **_):
-            if 'display-message' in args:
-                if metadata_error is not None:
-                    raise metadata_error
-                return dead_metadata
             if '-e' not in args:
                 return plain_capture
             if styled_error is not None:
@@ -1527,19 +1954,19 @@ class Tests(unittest.TestCase):
                 self.assertFalse(self.claude_model_notice_fresh(dead_row=row))
 
     def test_legacy_claude_model_exit_notice_requires_dead_pane(self):
-        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='0|0|240|' + TMUX_DEAD_TIME + '|123'))
+        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='0|0|240|' + TMUX_DEAD_TIME))
 
     def test_claude_model_exit_notice_requires_zero_dead_status(self):
-        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='1|1|240|' + TMUX_DEAD_TIME + '|123'))
+        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='1|1|240|' + TMUX_DEAD_TIME))
 
     def test_claude_model_exit_requires_complete_tmux_metadata(self):
-        for metadata in ('1|0', '1|0|unknown|' + TMUX_DEAD_TIME + '|123', '1|0|240||123'):
+        for metadata in ('1|0', '1|0|unknown|' + TMUX_DEAD_TIME, '1|0|240|'):
             with self.subTest(metadata=metadata):
                 self.assertFalse(self.claude_model_notice_fresh(dead_metadata=metadata))
 
     def test_claude_model_exit_requires_visible_dead_status(self):
         # This width clips the exit status from the generated marker.
-        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='1|0|20|' + TMUX_DEAD_TIME + '|123',
+        self.assertFalse(self.claude_model_notice_fresh(dead_metadata='1|0|20|' + TMUX_DEAD_TIME,
                                                        dead_row=TMUX_DEAD_ROW[:24] + '\n'))
 
     def test_claude_model_exit_rejects_earlier_run_footer_under_wrapper(self):
@@ -1550,10 +1977,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.claude_model_notice_fresh(process_pid=456, opening=CLAUDE_PLAIN_NOTICE))
 
     def test_claude_model_exit_requires_matching_dead_metadata_pid(self):
-        for reported_pid in ('456', ''):
-            with self.subTest(reported_pid=reported_pid):
-                self.assertFalse(self.claude_model_notice_fresh(
-                    dead_metadata='1|0|240|' + TMUX_DEAD_TIME + '|' + reported_pid))
+        self.assert_reported_pane_root_mismatch('claude-model-exit-notice')
 
     def test_claude_model_exit_metadata_read_failure_stays_pending(self):
         for error in (OSError('fixture metadata unavailable'), subprocess.TimeoutExpired('tmux', 1)):
@@ -1564,22 +1988,22 @@ class Tests(unittest.TestCase):
         output = CLAUDE_MODEL_NOTICE_HEADER + '\r\n' + CLAUDE_MODEL_NOTICE_COMMAND + '\x1b[0m\r\n'
         # Leave the quote untouched when the owned pane exits.
         command = shlex.join(['printf', '%s', output]) + '; read -r unused'
-        pane = self.command(*self.tmux, 'new-session', '-d', '-P', '-F', '#{pane_id}', '-x', '40', command)
+        pane = self.new_fixture_pane('-x', '40', command)
         self.command(*self.tmux, 'set-option', '-w', '-t', pane, 'remain-on-exit', 'on')
         capture = [*self.tmux, 'capture-pane', '-p', '-t', pane]
         self.wait_for(lambda: CLAUDE_MODEL_NOTICE_COMMAND in self.command(*capture, '-J'))
         self.assertNotIn(CLAUDE_MODEL_NOTICE_COMMAND, self.command(*capture))
-        _, observer = self.model_notice_observer(pane=pane)
+        module, observer = self.model_notice_observer(pane=pane)
         observer.tmux = self.tmux
-        pane_pid = observer.pane()[1]
+        pane_pid = module.pane_observation(self.tmux, pane)['pane_pid']
         observer.state['identity']['pane_pid'] = pane_pid
         observer.state['identity']['process']['pid'] = int(pane_pid)
+        observer.exit_pane = lambda: module.pane_observation(self.tmux, pane)
         counts, _ = observer.exit_notices(FIXTURE_SESSION)
         self.assertEqual(counts, {'plain': 0, 'model': 1})
         observer.state['exit_notice'] = {'session_id': FIXTURE_SESSION, **counts}
         self.command(*self.tmux, 'send-keys', '-t', pane, 'Enter')
         self.wait_for(lambda: self.command(*self.tmux, 'display-message', '-p', '-t', pane, '#{pane_dead}') == '1')
-        self.assertTrue(observer.pane()[1], RETAINED_PANE_PID_REQUIRED)
         self.assertEqual(observer.exit_notices(FIXTURE_SESSION, before=0), (counts, True))
         self.assertFalse(observer.fresh_exit_notice(FIXTURE_SESSION))
 
@@ -1653,7 +2077,7 @@ class Tests(unittest.TestCase):
         observer.state = {'identity': {'pane_pid': '123', 'process': {'agent': 'codex'}},
                           'exit': {'status': 'ambiguous', 'input_attempted': True, 'enters': 1},
                           'exit_notice': {'session_id': session, 'before': 0}}
-        observer.pane = lambda: [FIXTURE_PANE, '123', 'owned', '/owned']
+        observer.exit_pane = lambda: {'pane_dead': '1'}
         banner = 'Token usage: total=42\nTo continue this session, run:\n  codex resume ' + session + '\n'
         with patch.object(module, 'checked', return_value='  codex resume ' + session + '\n'):
             self.assertFalse(observer.fresh_exit_notice(session))
@@ -1685,7 +2109,7 @@ class Tests(unittest.TestCase):
         observer.state = {'identity': {'pane_pid': '123', 'process': {'agent': 'codex'}},
                           'exit': {'status': 'deferred', 'input_attempted': False, 'enters': 1},
                           'exit_notice': {'session_id': session, 'before': 0}}
-        observer.pane = lambda: [FIXTURE_PANE, '123', 'owned', '/owned']
+        observer.exit_pane = lambda: {'pane_dead': '1'}
         banner = 'Token usage: total=42\nTo continue this session, run:\n  codex resume ' + session + '\n'
         with patch.object(module, 'checked', return_value=banner):
             self.assertFalse(observer.fresh_exit_notice(session))
@@ -2341,6 +2765,104 @@ class Tests(unittest.TestCase):
         self.assertFalse(Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         self.assertEqual(self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path)).returncode, 2)
 
+    def published_retirement_before_successor(self):
+        self.actor()
+        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        before = "        self.audit('original-exit-confirmed', exit_confirmed=True,"
+        entry = self.instrument(before, '        raise Stop("fixture stopped after publication")\n' + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            stopped = self.invoke(*handoff)
+        self.assertEqual(stopped.returncode, 2, stopped.stderr)
+        self.assertIn('fixture stopped after publication', stopped.stderr)
+        path, state = self.state()
+        self.assertNotIn('exit_pty', state)
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
+        self.assertEqual(receipt['status'], 'retired')
+        return path, state, handoff
+
+    def test_published_retirement_resumes_successor_without_tty_hold(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        self.assertEqual(state['verified_retirement']['exit_notice_session'], FIXTURE_SESSION)
+        resumed = self.invoke(*handoff, '--resume', str(path))
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertTrue((self.directory / 'spawn.json').exists())
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def assert_successor_resume_pending(self, path, handoff, reason):
+        result = self.invoke(*handoff, '--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn('spawn', self.state()[1])
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
+        self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def publish_fixture_receipt(self, state, **changes):
+        editor = self.remote_editor()
+        relative = state['handoff_receipt']
+        target = editor / relative
+        data = json.loads(target.read_text())
+        data.update(changes)
+        target.write_text(json.dumps(data))
+        self.editor_git(editor, 'add', '--', relative)
+        self.editor_git(editor, 'commit', '-m', 'fixture receipt change')
+        self.editor_git(editor, 'push', 'origin', 'HEAD:master')
+
+    def test_legacy_retired_receipt_cannot_authorize_successor_with_live_wrapper(self):
+        self.actor(retain_dead=False)
+        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        self.assertEqual(self.invoke(*handoff).returncode, 2)
+        path, state = self.state()
+        root = state.pop('pane_anchor')['root']
+        holder = state.pop('exit_pty')['process']
+        self.assertIsNone(process_token(state['identity']['process']['pid']))
+        self.assertEqual(process_token(root['pid']), root)
+        self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_dead}'), '0')
+        evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
+                    'exit_notice_session': FIXTURE_SESSION}
+        self.publish_fixture_receipt(state, status='retired', **evidence)
+        state['status'] = 'retired'
+        path.write_text(json.dumps(state))
+        self.wait_for(lambda: process_token(holder['pid']) != holder)
+        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
+        # An independently missing anchor must still force the legacy proof.
+        state['verified_retirement'] = evidence
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
+
+    def test_remote_retired_receipt_without_local_verification_cannot_authorize_successor(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        del state['verified_retirement']
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'lacks matching local exit verification')
+
+    def test_remote_retired_receipt_without_local_exit_request_cannot_authorize_successor(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        del state['exit']
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'lacks a recorded exit request')
+
+    def test_successor_checkpoint_requires_matching_local_retired_status(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        state['status'] = 'requesting'
+        path.write_text(json.dumps(state))
+        self.assert_successor_resume_pending(path, handoff, 'receipt lacks verified exit evidence')
+
+    def test_successor_checkpoint_requires_matching_published_receipt(self):
+        path, state, handoff = self.published_retirement_before_successor()
+        evidence = state['verified_retirement']
+        for change, reason in (
+                ({'exit_notice_session': OTHER_FIXTURE_SESSION}, 'receipt lacks verified exit evidence'),
+                ({'exit_notice_session': FIXTURE_SESSION, 'process_exit': 'unknown'}, 'receipt lacks verified exit evidence'),
+                ({**evidence, 'status': 'pending-exit'}, 'trustworthy pre-exit tty hold'),
+                ({**evidence, 'status': 'retired', 'event': '0' * 32}, 'private handoff receipt changed or missing')):
+            with self.subTest(change=change):
+                path.write_text(json.dumps(dict(state, status=change.get('status', 'retired'))))
+                self.publish_fixture_receipt(state, **change)
+                self.assert_successor_resume_pending(path, handoff, reason)
+
     def test_no_successor_before_exit(self):
         self.actor('hold')
         result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
@@ -2635,7 +3157,7 @@ class Tests(unittest.TestCase):
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
             result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertRegex(result.stderr, 'replacement actor found|pane root identity changed')
+        self.assertIn('ended before exit request', result.stderr)
         self.assertFalse((self.directory / 'spawn.json').exists())
         self.assertFalse((self.directory / 'exit-order.json').exists())
         self.assertEqual(self.observed()['pastes'], 0)  # replacement fixture is live and untouched
