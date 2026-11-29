@@ -45,8 +45,8 @@ Cogitated, Cooked, Crunched, Sautéed, Worked, and seconds/minutes-plus-seconds
 format. Only the measured default 12-hour AM/PM done time and the measured
 status formats are accepted; unknown verbs, other time layouts, partial status, extra
 prose or later assistant blocks remain pending.
-Claude 2.1.332 renders a short final reply with no duration row. Its only
-suffix row is one right-aligned hint, `new task? /clear to save 276.8k tokens`
+Claude 2.1.332 can render a short final reply with a single right-aligned
+hint, `new task? /clear to save 276.8k tokens`
 (measured at 381 columns), whose last character sits two columns before the
 right end of the composer rule. A pinned Claude target may render exactly that
 row in place of the duration row: a count with one decimal and `k`, padding on
@@ -63,7 +63,20 @@ default colour). Only ASCII spaces are trimmed. A hint with prose or any other
 trailing cell (such as a no-break space), a second hint, a hint after a duration
 row, one not directly after the marker and above the rule, at another offset or indented like prose,
 unstyled or in another theme, another count format, a frame that changed
-between the two reads, or a failed capture stays pending until measured. The rows below the composer, such as a
+between the two reads, or a failed capture stays pending until measured.
+
+Claude 2.1.332 can also render a bare integer token count (measured at 318
+columns). A pinned Claude target may render exactly one row of ASCII spaces
+followed by digits and ` tokens`, immediately after the marker and immediately
+above the composer rule. The count ends two columns before the rule's right
+edge. A second read must show the same marker, count and rule and the exact
+styled row with spaces before SGR `38;5;246` and a foreground reset (`39`)
+immediately after the count. A separator or auto-update suffix belongs to the
+measured duration footer forms. In the bare slot those suffixes, other
+styling or placement, extra rows or cells, a changed frame and a failed or
+timed-out capture all keep completion pending.
+
+The rows below the composer, such as a
 custom status line and the permission-mode row with or without a
 background-agent indicator (`← 1 agent`), are outside the response rows and
 never affect disposition; the same rows above the composer keep it pending.
