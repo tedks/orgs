@@ -128,10 +128,10 @@ and must not infer a reset from an elapsed reset timestamp alone.
 ## Quota service
 
 `token-usage` doubles as the local quota service that QuotaWatch frontends
-(i3status segment, terminal board, M5 over BLE) read. The contracts are
-specified in the public m5 repository,
-`docs/specs/quota-service.md` in the frontend repository:
-`quota-snapshot/1` (outbound) and `quota-observation/1` (inbound).
+(i3status segment, terminal board, M5 over BLE) read. The frontend
+repository's `docs/specs/quota-service.md` at public m5 revision
+`e3f28c60b2dd90d19b0c4329b0af906571c8be72` defines `quota-snapshot/1`
+(outbound) and `quota-observation/1` (inbound).
 `quota_contract.py` is a byte-identical copy of that repository's
 `desktop/quotawatch/contract.py`; its sha256 is pinned in
 `tests/test_quota_service.py`, so a contract change shows up as a failing
@@ -505,9 +505,14 @@ recoveries, and `status --json` includes earlier recoveries in `history`.
 
 ## Replay
 
-Replay evaluates the configured tripwire thresholds against a historical
-window in the store. It sends no incident alerts and does not update
-tripwire state. Use it to compare threshold choices over the same window.
+`token-tripwire replay --from T --to T [--step MINUTES] [--json]` evaluates
+the configured thresholds against the stored counts at each step of the
+historical window. The default step is 10 minutes, and a nonpositive step
+exits with an error. A successful replay exits 0. The default output has
+one line per event with its time, phase, key, project, model, and detail.
+With `--json` it emits an array of objects with `at`, `phase`, `key`,
+`project`, `model`, `detail`, and `owner`. Replay sends no alerts and
+leaves the stored tripwire state untouched.
 
 The context rule also requires `context_min_turns_per_bucket` in each
 evaluation bucket. A breach must remain clear for `recover_after_minutes`
@@ -533,6 +538,13 @@ Every tripwire tick appends one row to `<state_dir>/calibration.jsonl`:
   Claude statusline windows.
 
 Rows older than 180 days are pruned (a defensible fit takes months).
+
+`token-calibrate [--config FILE] sample` acquires the tripwire lock, scans
+the configured sources, and appends a calibration sample. On success it
+exits 0 and prints a JSON object with `ts`, `since`, `baseline`, and
+`turns`. The `since` field is the previous sample timestamp or null for
+the first sample. A `ValueError` during scanning or sampling exits 1
+with a diagnostic on stderr.
 
 `token-calibrate report [--json]` gives, per meter:
 - the burn rate between distinct readings of the current reset window;
