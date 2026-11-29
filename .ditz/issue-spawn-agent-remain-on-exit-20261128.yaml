@@ -24,3 +24,9 @@ log_events:
     retirement stays pending unless the controller sets the option by hand first (which
     the Orgs CTO has been doing). Either the launcher sets it per pane, or retire.py
     sets it on the pinned pane before the exit request.'
+- time: 2026-11-29T02:22:53-00:00
+  who: Ted Smith
+  what: commented
+  comment: Duplicate in substance of retire-agent-pane-closes-before-notice-20261115
+    (also retire-agent-exit-notice-pane-retention, retire-retain-exit-output); keep
+    this one for the launcher half. Seen on four devolve workers 2026-11-28.
