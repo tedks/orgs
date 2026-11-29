@@ -6,7 +6,7 @@ type: bugfix
 component: lifecycle
 release:
 reporter: Ted Smith <tedks@riseup.net>
-status: unstarted
+status: in_progress
 disposition:
 creation_time: 2026-11-29T17:13:16-00:00
 references: []
@@ -36,3 +36,7 @@ log_events:
     renderer''s own styling confirmed on a second styled read of an unchanged frame;
     anything else stays pending. No supported recovery for the affected event until
     the fix is installed; then one --resume while the marker is still the final block.'
+- time: 2026-11-29T17:13:17-00:00
+  who: Ted Smith
+  what: started
+  comment: ""
