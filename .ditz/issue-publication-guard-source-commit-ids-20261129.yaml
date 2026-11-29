@@ -15,3 +15,16 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T18:12:27-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Found by the independent publication reviewer during the usage-tooling
+    import audit (nothing was published): the staged tree still held identifiers whose
+    leading hex run was a commit id of the private source repository, with a suffix
+    attached, and a 7-character short id in a comment; the guard reported neither.
+    The hex rule reasons about run lengths and cannot know which runs are commit ids
+    of another repository. Candidate fix: an option naming a source repository (or
+    a file of its commit ids) so that any hex run of 7 or more characters that resolves
+    to an object there is a hard finding, whatever surrounds it; and a review-level
+    rule for review-process labels (PR numbers, round identifiers). Until then the
+    independent reviewer''s commit lookup is the control, as the migration spec requires.'
