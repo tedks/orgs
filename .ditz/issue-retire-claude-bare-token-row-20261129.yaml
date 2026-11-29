@@ -40,3 +40,17 @@ log_events:
   who: Ted Smith
   what: started
   comment: ""
+- time: 2026-11-29T19:12:26-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Draft PR #72 is council CLEAN at 795c0a9 for the Anthropic and OpenAI
+    seats after three rounds (Google seat EMPTY, usage limit). The single right-aligned
+    token-count row is accepted as harness UI as strictly as the clear hint; for both
+    footers the second styled read must show the same composer boundary as the first
+    (a real gap in the earlier hint check, found in round 1); the shared sender module
+    gains one public read-only function returning rows, prompt row and raw frame,
+    and its row reader delegates to it. Not merged: it changes an installed skill.
+    Follow-up nits: run the new shared test''s mutation check from a gate; a parity
+    check for the other harness on a real pane; a negative case with a valid rule
+    separated from the prompt by one row. After install: one --resume on the reporting
+    controller''s pending event, while its marker is still the final block.'
