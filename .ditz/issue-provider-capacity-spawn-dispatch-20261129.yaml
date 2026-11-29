@@ -1,0 +1,17 @@
+id: provider-capacity-spawn-dispatch-20261129
+title: 'Doctrine: dispatch spawns to whichever provider has capacity, measured in
+  remaining weekly tokens and relative model cost by tier'
+desc: ""
+type: feature
+component: doctrine
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-29T07:35:39-00:00
+references: []
+log_events:
+- time: 2026-11-29T07:35:39-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
