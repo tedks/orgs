@@ -1,0 +1,17 @@
+id: council-clearance-voided-by-record-commit-20261128
+title: council clearance is voided by a ledger or record commit made on the reviewed
+  branch after the clean round
+desc: ""
+type: bugfix
+component: council-review
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-29T02:22:53-00:00
+references: []
+log_events:
+- time: 2026-11-29T02:22:53-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
