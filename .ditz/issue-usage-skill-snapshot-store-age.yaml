@@ -6,8 +6,8 @@ type: task
 component: usage
 release:
 reporter: Ted Smith <tedks@riseup.net>
-status: in_progress
-disposition:
+status: closed
+disposition: fixed
 creation_time: 2026-11-28T08:58:07-00:00
 references: []
 log_events:
@@ -38,3 +38,10 @@ log_events:
     at that head. Not merged: waits on the snapshot producer, tedks/dotfiles#281,
     landing. Then recheck the contract, run a delta round if the head changed, and
     merge.'
+- time: 2026-11-29T07:50:27-00:00
+  who: Ted Smith
+  what: 'closed: fixed'
+  comment: 'Merged as PR #64 (merge 53af854) on 2026-11-29 after the producer landed
+    and was installed; the usage skill reads store age from the quota-snapshot/1 snapshot.
+    Verified live on the installing host: skill run and its 65 checks pass on merged
+    master.'
