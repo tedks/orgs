@@ -1,0 +1,59 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:private"])
+
+_PROGRAMS = [
+    "calibrate.py",
+    "quota_contract.py",
+    "quota_service.py",
+    "token_usage.py",
+    "tripwire.py",
+]
+
+_COUNT_FIXTURES = [
+    "tests/fixtures/claude-2032-06-15.jsonl.gz",
+    "tests/fixtures/codex-2032-06-15.jsonl.gz",
+]
+
+_UNIT_TESTS = [
+    "tests/test_calibrate.py",
+    "tests/test_token_usage.py",
+    "tests/test_tripwire.py",
+]
+
+_SUITES = {
+    "calibrate_test": ("test_calibrate.py", _UNIT_TESTS),
+    "calibrate_mutation_test": ("mutate_calibrate.py", _UNIT_TESTS + ["tests/mutate_calibrate.py"]),
+    "quota_contract_test": (
+        "test_quota_contract.py",
+        ["tests/test_quota_contract.py"] + glob(["tests/fixtures/quota/*.json"]),
+    ),
+    "quota_service_test": ("test_quota_service.py", _UNIT_TESTS + ["tests/test_quota_service.py"]),
+    "token_usage_test": ("test_token_usage.py", _UNIT_TESTS),
+    "tripwire_test": ("test_tripwire.py", _UNIT_TESTS),
+    "tripwire_mutation_test": ("mutate_tripwire.py", _UNIT_TESTS + ["tests/mutate_tripwire.py"]),
+    "usage_boundary_test": (
+        "test_usage_boundaries.py",
+        [
+            "tests/program-files.sha256",
+            "tests/test_usage_boundaries.py",
+            "tests/test_token_usage.py",
+            "tests/harness-posture-source.py",
+            "//tools/quota_reset:monitor.py",
+        ],
+    ),
+}
+
+[
+    sh_test(
+        name = name,
+        srcs = ["bazel-token-usage-test.sh"],
+        args = [entry],
+        data = _PROGRAMS + _COUNT_FIXTURES + sources,
+        env_inherit = ["PATH", "TMPDIR"],
+        size = "medium" if name.endswith("_mutation_test") else "small",
+        tags = ["no-remote"],
+        visibility = ["//:__pkg__"],
+    )
+    for name, (entry, sources) in _SUITES.items()
+]
