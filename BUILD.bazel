@@ -1,5 +1,13 @@
 package(default_visibility = ["//visibility:private"])
 
+exports_files(
+    [
+        "skills/_shared/agent_skills_config.py",
+        "skills/_shared/config.sh",
+    ],
+    visibility = ["//skills/spawn-agent:__pkg__"],
+)
+
 test_suite(
     name = "portable_tools_test",
     tests = [
