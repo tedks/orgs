@@ -174,11 +174,18 @@ prove a resource owner's release claim.
 
 A transaction whose agent wrote its shard and answered with the exact marker,
 but whose suffix the recognizer did not then know (for example the Claude
-2.1.332 `/clear` hint), stays in `requesting` with a null disposition. Once
-the installed retire-agent recognizes that suffix, the plain resume recovers
-it: it rechecks the preserved offer bytes, observes the marker, validates the
-agent shard, publishes shard and receipt, verifies them on a fresh fetch, and
-sends exit once. It never resends the offer.
+2.1.332 `/clear` hint or bare token count), stays in `requesting` with a null
+disposition. Once the installed retire-agent recognizes that suffix, the plain
+resume recovers it. It rechecks the preserved offer bytes, observes the marker,
+validates the agent shard, publishes the shard and receipt, verifies them on a
+fresh fetch, and sends exit once. It never resends the offer.
+
+The bare token footer was measured at 318 columns in Claude 2.1.332. It is a
+single grey positive integer count ending two columns before the composer
+rule's right edge. Both this footer and the clear hint require the marker
+through the recognized composer prompt to match on a second capture.
+Another row, offset, style or token suffix, or a changed or unavailable
+styled capture, keeps the transaction pending.
 
 Verify first, read-only: the installed skill contains the recognizer fix; the
 pane is the one recorded in the state; a capture from the marker down shows the

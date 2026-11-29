@@ -726,11 +726,12 @@ class Tmux:
                 pass
 
 
-def read_response_rows(pane, socket):
-    """Read visible response rows above recognized input, never send keys.
+def read_response_frame(pane, socket):
+    """Read a visible frame with recognized input, without sending keys.
 
-    This is the supported Python observation API. Unknown, modal, or moving
-    frames return None; target/read failures are sanitized DeliveryError.
+    Return (response rows, Claude prompt row or None, raw styled visible frame).
+    The rows and prompt are ANSI-stripped. Unknown, modal, or moving frames
+    return None; target/read failures are sanitized DeliveryError.
     """
     if (not isinstance(pane, str) or not re.fullmatch(r"%\d+", pane)
             or not isinstance(socket, str) or not Path(socket).is_absolute()):
@@ -740,9 +741,17 @@ def read_response_rows(pane, socket):
         inp = composer(frame)
         if inp.kind in {"unknown", "modal"}:
             return None
-        return styles.strip_ansi(frame.raw).splitlines()[:inp.start]
+        plain = styles.strip_ansi(frame.raw).splitlines()
+        prompt = plain[inp.start] if inp.harness == "claude" else None
+        return plain[:inp.start], prompt, frame.raw
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError, LookupError) as error:
         raise DeliveryError("observation-read-failed") from error
+
+
+def read_response_rows(pane, socket):
+    """Read visible response rows above recognized input, never send keys."""
+    frame = read_response_frame(pane, socket)
+    return frame[0] if frame is not None else None
 
 
 @contextmanager
