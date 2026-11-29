@@ -15,3 +15,24 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-11-29T17:13:17-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Reported 2026-11-29 by the dotfiles controller on a real retirement with
+    the installed code at 53af854: a Claude Code 2.1.332 session (launched without
+    a model option) ended its final reply with exactly the completion marker, and
+    the only row between the marker and the composer''s upper rule was a right-aligned
+    bare token count (''N tokens'', grey, ending two columns before the right edge,
+    the same placement as the ''/clear to save'' hint from PR #68), with no duration
+    row. retire.py''s completion check accepts a token row only after a duration row
+    (claude_footer) or the clear hint (claude_hint), so the resume ended ''DONE not
+    observed'' after its wait; the shard was written; state stays ''requesting''.
+    It fails closed. Measured read-only on the live pane (318 columns): plain row
+    = padding + ''N tokens'' with length width-2; styled row = SGR 38;5;246 + ''N
+    tokens'' + SGR 39. Third footer variant of this harness version after the duration
+    row and the clear hint. Fix shape (as PR #68): accept the bare token row only
+    for the Claude harness, only as the single row immediately after the marker and
+    immediately above the rule, only at the measured right alignment, only with the
+    renderer''s own styling confirmed on a second styled read of an unchanged frame;
+    anything else stays pending. No supported recovery for the affected event until
+    the fix is installed; then one --resume while the marker is still the final block.'
