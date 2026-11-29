@@ -181,8 +181,10 @@ validates the agent shard, publishes the shard and receipt, verifies them on a
 fresh fetch, and sends exit once. It never resends the offer.
 
 The bare token footer was measured at 318 columns in Claude 2.1.332. It is a
-single grey integer count ending two columns before the composer rule's right
-edge. Another row, offset, style or token suffix, or a changed or unavailable
+single grey positive integer count ending two columns before the composer
+rule's right edge. Both this footer and the clear hint require the marker
+through the recognized composer prompt to match on a second capture.
+Another row, offset, style or token suffix, or a changed or unavailable
 styled capture, keeps the transaction pending.
 
 Verify first, read-only: the installed skill contains the recognizer fix; the
