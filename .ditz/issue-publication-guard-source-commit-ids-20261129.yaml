@@ -1,0 +1,17 @@
+id: publication-guard-source-commit-ids-20261129
+title: 'publication guard: commit ids of the source repository with an attached suffix
+  are not reported'
+desc: ""
+type: bugfix
+component: publication-guard
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-29T18:12:27-00:00
+references: []
+log_events:
+- time: 2026-11-29T18:12:27-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
