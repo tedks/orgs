@@ -40,3 +40,16 @@ log_events:
     its original PID ended, but the terminal resume notice could no longer be read.
     On the other lane, retaining its verified window before exit preserved the terminal
     notice. Both exits were voluntary. No command was replayed.
+- time: 2026-11-29T02:22:53-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Seen again 2026-11-28: the devolve CTO reports the exit notice unobservable
+    on four workers whose pane closed together with the agent (relayed by the dotfiles
+    CTO). Same defect. Related issues, which should be resolved together as one package:
+    spawn-agent-remain-on-exit-20261128 (the launcher never sets remain-on-exit; found
+    by a council seat on PR #71), retire-agent-exit-notice-pane-retention, retire-retain-exit-output.
+    Controller workaround in use today: run ''tmux set-option -p -t PANE remain-on-exit
+    on'' on the lane''s pane before starting retirement, then collect the dead pane
+    by hand after verification. Candidate fix: retire.py sets remain-on-exit on the
+    pinned pane itself before the exit request (covers lanes not started by the launcher),
+    and the launcher sets it at spawn.'
