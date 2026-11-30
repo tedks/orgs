@@ -1251,13 +1251,13 @@ class Retirement:
             raise Stop('same retirement event already active')
         if self.args.resume:
             self.load_resume()  # Another controller may have advanced state before this lock.
-        if self.args.attest_claude_footer:
+        if getattr(self.args, 'attest_claude_footer', False):
             if (self.state['identity']['process']['agent'] != 'claude'
                     or self.state.get('offer', {}).get('status') not in ('delivered', 'ambiguous')
                     or self.state.get('exit') or self.state.get('disposition') == 'DECLINED'
                     or not self.state.get('pane_anchor') or not self.state.get('native_session_id')):
                 raise Stop('footer attestation requires the original live Claude offer before exit')
-        if self.args.caller_shard and self.state.get('attested_claude_reply'):
+        if self.state.get('attested_claude_reply') and self.args.caller_shard:
             raise Stop('footer attestation requires the original agent-authored handoff')
         self.event_owned = True
         event = self.state['id']
