@@ -1,0 +1,32 @@
+id: milestone-reporting-retro
+title: Give each milestone one reporting owner and let verification results wake the
+  lead
+desc: 'A rollout retrospective found that independent verifiers produced useful evidence,
+  but several leads repeatedly relayed the same result. The coordinating session also
+  kept polling work that already had an owner, a deadline and a withdrawal check.
+  Operator-facing status still went stale.
+
+
+  Review the private retrospective and its counts before proposing a doctrine change.
+  Maintainers can open the report on the shared operations host at ~/.local/state/orgs-cto/issue-evidence/milestone-reporting-retro/LESSONS.md.
+  The companion usage-counts.json in that directory records the measurement method.
+
+
+  Trial one reporting owner and one current evidence record per service milestone.
+  Let verification results, regressions, missed deadlines and decisions that exceed
+  the owner''s authority wake the lead. Preserve independent checks and immediate
+  escalation. Evaluate the trial against duplicate upward reports, model turns per
+  accepted service, and time to actual operator proof or an explicit blocker.'
+type: task
+component: doctrine
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-30T19:41:38-00:00
+references: []
+log_events:
+- time: 2026-11-30T19:41:38-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
