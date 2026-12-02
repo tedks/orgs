@@ -137,12 +137,20 @@ async function main(command, name, options) {
   });
 }
 
+function safeCode(error) {
+  const code = error?.code;
+  if (code === 'ERR_ASSERTION') return 'proof-assertion-failed';
+  return typeof code === 'string' && /^[a-z-]{1,50}$/u.test(code) ? code : 'command-failed';
+}
+
 process.umask(0o077);
 main(process.argv[2], process.argv[3], process.argv.slice(4)).then(result => {
   if (result !== undefined) process.stdout.write(JSON.stringify(result) + '\n');
 }).catch(error => {
-  const code = error?.code;
-  const safe = typeof code === 'string' && /^[a-z-]{1,50}$/u.test(code) ? code : 'command-failed';
-  process.stderr.write('real-desktop: ' + safe + '\n');
+  const [primary, ...cleanup] = error instanceof AggregateError ? error.errors : [error];
+  process.stderr.write('real-desktop: ' + safeCode(primary) + '\n');
+  for (const fault of cleanup) {
+    process.stderr.write('real-desktop cleanup: ' + safeCode(fault) + '\n');
+  }
   process.exitCode = 1;
 });

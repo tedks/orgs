@@ -38,6 +38,12 @@ isolation, and release. It emits a JSON receipt and closes its two
 browser leases and viewer desktop. It needs no physical display, existing
 browser, or sign-in.
 
+Run `python3 test-recovery.py` from the tool directory to exercise
+interrupted startup, partial viewer permission changes, and deadline
+teardown on the same host. It uses its own runtime and loopback fixture.
+Failure output identifies the retained recovery directory. A proof
+failure reports its original diagnostic before any cleanup diagnostics.
+
 ## Drive an approved origin
 
 Substitute the caller-approved origin and page. An origin consists of
@@ -71,7 +77,9 @@ printf '%s' 'Sample message' | real-desktop input demo '#summary'
 ```
 
 Clicks and input validate the original document and target identity again
-in Chrome immediately before acting. A click receipt confirms dispatch.
+in Chrome immediately before acting. A click also checks the enclosing
+link or submit control, any label-associated control, and its form
+against the original inspection. A click receipt confirms dispatch.
 New tabs and popups are closed even when a click receipt succeeds. A
 navigation requires a fresh `inspect NAME`. An element replacement requires
 inspecting the new element. The CLI acts on the top-level DOM and uses DOM
@@ -99,7 +107,8 @@ authorized local graphical session, use the exact `viewer_socket` from
 `status` with TigerVNC.
 
 ```sh
-vncviewer -ViewOnly=1 -Shared=1 -AcceptClipboard=0 -SendClipboard=0 "$viewer_socket"
+vncviewer -ViewOnly=1 -Shared=1 \
+  -AcceptClipboard=0 -SendClipboard=0 "$viewer_socket"
 ```
 
 For interactive control, disconnect the current viewers, run
@@ -129,8 +138,9 @@ Inspect again before driving. A `viewer-input-held` error means the
 driver is suspended and input permissions are uncertain. Close every
 viewer and forward, then retry `return` to verify input is disabled,
 or release the lease. An idle SSH forward can survive viewer disconnect,
-so the zero count only establishes server-side viewer state. Keep the socket path private. Anyone acting as the
-desktop's Unix account can access that account's leases.
+so the zero count only establishes server-side viewer state. Keep the
+socket path private. Anyone acting as the desktop's Unix account can
+access that account's leases.
 
 ## Release and recover
 

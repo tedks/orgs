@@ -10,15 +10,28 @@ function createBridge() {
   const originalDocument = document;
   const originalHref = location.href;
   const targets = new Map();
-  const labelControl = node => node.closest('label')?.control || null;
-  const witness = target => ({ target, labelControl: labelControl(target) });
-  function approvedActivation(target, origin) {
+  function nativeActivation(target) {
     const anchor = target.closest('a[href], area[href]');
     const control = target.closest('button, input');
-    const form = control?.form;
+    const form = control && ['submit', 'image'].includes(control.type) ? control.form : null;
+    return { anchor, control, form };
+  }
+  function witness(target) {
+    const label = target.closest('label');
+    const labelControl = label?.control || null;
+    return {
+      target, label, labelControl, direct: nativeActivation(target),
+      delegated: labelControl ? nativeActivation(labelControl) : null,
+    };
+  }
+  function sameActivation(original, current) {
+    return original?.anchor === current?.anchor && original?.control === current?.control &&
+      original?.form === current?.form;
+  }
+  function approvedActivation({ anchor, control, form }, origin) {
     const destinations = [];
     if (anchor) destinations.push(anchor.href);
-    if (form && ['submit', 'image'].includes(control.type)) {
+    if (form) {
       const action = control.hasAttribute('formaction') ?
         control.getAttribute('formaction') : Element.prototype.getAttribute.call(form, 'action');
       destinations.push(action || location.href);
@@ -77,23 +90,22 @@ function createBridge() {
         targets.set(selector, witness(target));
         return { tag: target.localName, selector };
       }
-      if (kind === 'click' || kind === 'input') {
-        const original = targets.get(selector);
-        if (!original) return { error: 'target-inspect-required' };
-        if (original.target !== target || original.labelControl !== labelControl(target)) {
-          return { error: 'target-changed' };
-        }
-      }
       if (kind === 'read') {
         return { text: (target.innerText || '').slice(0, 8000) };
       }
+      const original = targets.get(selector);
+      if (!original) return { error: 'target-inspect-required' };
+      if (original.target !== target) return { error: 'target-changed' };
       if (target.matches(':disabled') || target.getAttribute('aria-disabled') === 'true') {
         return { error: 'target-disabled' };
       }
       if (kind === 'click') {
-        const delegated = labelControl(target);
-        if (!approvedActivation(target, origin) ||
-            (delegated && !approvedActivation(delegated, origin))) {
+        const current = witness(target);
+        if (original.label !== current.label || original.labelControl !== current.labelControl ||
+            !sameActivation(original.direct, current.direct) ||
+            !sameActivation(original.delegated, current.delegated)) return { error: 'target-changed' };
+        if (!approvedActivation(current.direct, origin) ||
+            (current.delegated && !approvedActivation(current.delegated, origin))) {
           return { error: 'origin-not-approved' };
         }
         HTMLElement.prototype.click.call(target);

@@ -20,13 +20,14 @@ function fixture(outside) {
     const server = http.createServer((req, res) => {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      if (req.url === '/sentinel') unwanted++;
-      if (req.url === '/next') {
+      const route = req.url.split('?', 1)[0];
+      if (route === '/sentinel') unwanted++;
+      if (route === '/next') {
         next = true;
         res.end('<!doctype html><title>Next fixture</title><p id="new-state">Next</p>');
         return;
       }
-      if (req.url === '/favicon.ico') {
+      if (route === '/favicon.ico') {
         res.writeHead(404).end();
         return;
       }
@@ -50,6 +51,14 @@ function fixture(outside) {
         <input id="check" type="checkbox">
         <label id="local-label" for="check">Toggle a fixture checkbox</label>
         <a id="next" href="/next">Next page</a>
+        <a id="moving-link" href="/next"><span id="link-child">Linked child</span></a>
+        <form id="moving-form" action="/next">
+          <button id="moving-submit" type="submit"><span id="submit-child">Submit child</span></button>
+        </form>
+        <label id="moving-label" for="moving-submit">Submit label</label>
+        <button id="replace-link" type="button">Rerender link</button>
+        <button id="replace-submit" type="button">Rerender submit</button>
+        <button id="replace-form" type="button">Rerender form</button>
         <script>
           window.addEventListener('keydown', event => {
             if (event.code === 'KeyV') {
@@ -61,6 +70,14 @@ function fixture(outside) {
             const target = document.getElementById('text');
             target.replaceWith(target.cloneNode());
           };
+          for (const kind of ['link', 'submit', 'form']) {
+            document.getElementById('replace-' + kind).onclick = () => {
+              const original = document.getElementById('moving-' + kind);
+              const replacement = original.cloneNode();
+              replacement.append(...original.childNodes);
+              original.replaceWith(replacement);
+            };
+          }
           document.getElementById('number').onchange = event => {
             document.getElementById('number-echo').textContent = event.target.value;
           };
@@ -190,7 +207,8 @@ async function proof() {
   const [a, b] = names;
   const roots = [];
   const viewerRoot = path.join(root, 'viewer');
-  let independent, viewer, first, second, retainViewer = false;
+  let independent, viewer, first, second, problem;
+  let retainViewer = false;
   try {
     for (const name of names) roots.push(await leasePath(name, root));
     second = await fixture();
@@ -220,7 +238,9 @@ async function proof() {
       throw failure('proof-viewer-before-unverified');
     }
     typeOnViewer(independent);
-    if (!viewerPixel(independent, ready)) throw failure('proof-viewer-input-not-blocked');
+    if (await waitFor(() => !viewerPixel(independent, ready), 1000)) {
+      throw failure('proof-viewer-input-not-blocked');
+    }
     const observed = await run(['inspect', a]);
     assert(observed.items.some(item => item.selector === '#apply'));
     assert(!JSON.stringify(observed).includes('invented-hidden-value'));
@@ -239,6 +259,20 @@ async function proof() {
     await run(['inspect', a, '#local-label']);
     await run(['click', a, '#local-label']);
     assert.deepEqual(await run(['read', a, '#state']), { text: 'Local label observed' });
+    for (const [rerender, target] of [
+      ['#replace-link', '#link-child'],
+      ['#replace-submit', '#submit-child'],
+      ['#replace-form', '#submit-child'],
+    ]) {
+      await run(['inspect', a, target]);
+      await run(['inspect', a, '#moving-label']);
+      await run(['click', a, rerender]);
+      await assert.rejects(run(['click', a, target]), { code: 'target-changed' });
+      if (rerender !== '#replace-link') {
+        await assert.rejects(run(['click', a, '#moving-label']), { code: 'target-changed' });
+      }
+      assert.equal(first.next(), false);
+    }
     await assert.rejects(run(['click', a, '.custom']), { code: 'target-inspect-required' });
     assert.deepEqual(await run(['inspect', a, '.custom']), { tag: 'button', selector: '.custom' });
     await run(['click', a, '.custom']);
@@ -295,33 +329,47 @@ async function proof() {
     await releaseLease(run, a, roots[0]);
     await assert.rejects(run(['status', a]), { code: 'lease-unavailable' });
     assert.deepEqual(await run(['read', b, '#state']), { text: 'Ready' });
+  } catch (error) {
+    problem = error;
   } finally {
     // The whole runtime is exclusively owned, including leases whose launch
     // returned no usable receipt. Never remove it while a lease remains.
-    let error = retainViewer ? failure('desktop-cleanup-unverified') : null;
+    const faults = [];
     try {
       await stop(viewer);
-    } catch (fault) {
-      error ||= fault;
+    } catch (error) {
+      faults.push(error);
     }
     try {
       if (independent) await independent.close();
-    } catch (fault) {
-      error ||= fault;
+    } catch (error) {
+      faults.push(error);
     }
     const cleanup = roots.map((lease, index) => releaseLease(run, names[index], lease));
     if (first) cleanup.push(first.close());
     if (second) cleanup.push(second.close());
-    const results = await Promise.allSettled(cleanup);
-    const failed = results.find(item => item.status === 'rejected');
-    if (error || failed) throw error || failed.reason;
-    await privateDirectory(root);
-    await fs.rm(root, { recursive: true });
+    for (const result of await Promise.allSettled(cleanup)) {
+      if (result.status === 'rejected') faults.push(result.reason);
+    }
+    if (!retainViewer && !faults.length) {
+      try {
+        await privateDirectory(root);
+        await fs.rm(root, { recursive: true });
+      } catch (error) {
+        faults.push(error);
+      }
+    }
+    if (faults.length) {
+      const errors = problem ? [problem, ...faults] : faults;
+      throw errors.length === 1 ? errors[0] : new AggregateError(errors);
+    }
   }
+  if (problem) throw problem;
   return {
     proof: 'passed', fixture: 'loopback', viewer: 'independent-tigervnc',
     phases: ['ready','applied','operator-observed'], concurrent_lease_isolation: true,
-    origin_document_and_element_scope: true, viewer_input_blocked_during_automation: true,
+    origin_document_and_element_scope: true, native_activation_scope: true,
+    viewer_input_blocked_during_automation: true,
     operator_return: true, released: true,
   };
 }
