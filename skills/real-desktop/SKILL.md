@@ -22,13 +22,20 @@ read the [tool documentation](../../tools/real-desktop/README.md).
    password-field input, and secret transfer are unsupported.
 4. Inspect again after navigation or target changes. If the browser went
    off-origin, use `real-desktop open NAME URL` only for an approved target.
-   After a timeout, inspect the outcome before considering a repeat action.
-5. For human control, disconnect viewers, run `real-desktop attach NAME`,
-   and share the exact attachment details through the authorized route.
+   The `operation-timeout` receipt ends the lease. Verify the outcome of
+   the original action before considering a retry.
+5. For human control, disconnect other viewers and their forwards. Run
+   `real-desktop attach NAME` and share the exact attachment details only
+   with the authorized operator. Anyone with socket access can send input
+   during operator custody.
    Wait for the operator's explicit return and a zero viewer count. Resume
-   with `real-desktop return NAME` and a fresh `inspect`.
+   with `real-desktop return NAME` and a fresh `inspect`. If the driver
+   reports `viewer-input-held`, keep automation paused, close all viewers
+   and forwards, and use `return` to verify input is disabled.
 6. Release your specific lease when finished, unless the caller asked you
    to hold it. Verify the cleanup receipt and keep unrelated leases intact.
+   After ambiguous startup, check the named lease with `status` and follow
+   the recovery steps in the tool documentation.
 
 For an independent synthetic verification, run `real-desktop proof`.
 It exercises actual Chrome on a virtual desktop and a separate TigerVNC

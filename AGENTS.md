@@ -30,8 +30,8 @@ agent genuinely needs divergent instructions.
 - `protocol/` — `STATES.md` (transition tables the skills cite),
   `templates/` (artifact templates), and `RUNBOOK.md` (now a pointer into the
   skills, absorbed by `skills/sprint`)
-- `tools/` — the executables skills wrap: `tools/crystal/` (speculative merge
-  detector), `tools/standup/` (forced-observe bus + guard)
+- `tools/` — executables used by skills, including Crystal, Standup, and
+  `tools/real-desktop/` for isolated browser leases
 - `doctrine/DOCTRINE.md` — the ambient how-we-work doc; its prompt block is
   packed into every role prompt by `skills/pack`
 - `doctrine/ROLES.md` — the hats (CEO, CTO, Lead, Implementer, Reviewer,
@@ -67,8 +67,10 @@ package at the root uses the Nix flake; its Python helpers also live under
 
 Run `nix develop --command bazel test //:portable_tools_test` for the
 Linux x86-64 shell and monitor checks: Crystal, standup, and quota-reset
-monitor tests (including the mutation check). The suite is defined in the
-root `BUILD.bazel`.
+monitor tests (including the mutation check), and the Real Desktop
+CLI/protocol tests. The suite is defined in the root `BUILD.bazel`.
+Run `tools/real-desktop/real-desktop proof` on a supported Linux desktop
+host after the locked install for the independent viewer check.
 
 Run `nix flake check` for the packaged harness-control unit, package,
 transport, and native helper checks. Run `nix build .#harness-control` when

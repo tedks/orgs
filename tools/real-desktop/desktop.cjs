@@ -76,6 +76,7 @@ async function openDesktop(root) {
     DISPLAY: display, XAUTHORITY: authority, HOME: home, XDG_RUNTIME_DIR: runtime,
     PATH: process.env.PATH || '/usr/bin:/bin',
   };
+  await fs.writeFile(path.join(root, 'display'), display + '\n', { mode: 0o600, flag: 'wx' });
   const server = start('Xvnc', [
     display, '-geometry', '1024x768', '-depth', '24', '-auth', authority,
     '-nolisten', 'tcp', '-rfbport', '-1', '-rfbunixpath', socket, '-rfbunixmode', '384',
@@ -85,14 +86,15 @@ async function openDesktop(root) {
     '-SetPrimary=0', '-SendPrimary=0', '-AcceptSetDesktopSize=0',
   ], env);
   let wm;
-  let ownedDisplay = false;
   async function close() {
     try {
       await stop(wm);
     } finally {
       await stop(server);
     }
-    if (ownedDisplay && (await io(xSocket) || await io(xLock) || await io(socket))) {
+    // Startup starts with these paths absent. Any remaining path makes cleanup
+    // uncertain, even if listeners never reached the ownership check.
+    if (await io(xSocket) || await io(xLock) || await io(socket)) {
       throw failure('desktop-socket-still-present');
     }
   }
@@ -106,7 +108,6 @@ async function openDesktop(root) {
       const xListeners = command('ss', ['-H','-xlnp','src',xSocket]);
       return listeners.includes(owner) && xListeners.includes(owner);
     })) throw failure('private-display-unavailable');
-    ownedDisplay = true;
     if (command('ss', ['-H', '-ltnp']).includes('pid=' + server.pid + ',')) {
       throw failure('unexpected-display-listener');
     }
@@ -122,18 +123,28 @@ async function openDesktop(root) {
           .split('\n').filter(line => /^\S+\s+ESTAB\s/u.test(line)).length;
       },
       setInput(enabled) {
-        const args = ['AcceptKeyEvents', 'AcceptPointerEvents'];
-        for (const key of args) {
-          command('vncconfig', ['-set', key + '=' + Number(enabled)], { env });
-          const state = command('vncconfig', ['-get', key], { env }).trim().toLowerCase();
-          if (!(enabled ? ['1', 'true', 'on'] : ['0', 'false', 'off']).includes(state)) {
-            throw failure('viewer-input-state-unverified');
+        let problem;
+        for (const key of ['AcceptKeyEvents', 'AcceptPointerEvents']) {
+          try {
+            command('vncconfig', ['-set', key + '=' + Number(enabled)], { env });
+            const state = command('vncconfig', ['-get', key], { env }).trim().toLowerCase();
+            if (!(enabled ? ['1', 'true', 'on'] : ['0', 'false', 'off']).includes(state)) {
+              throw failure('viewer-input-state-unverified');
+            }
+          } catch (error) {
+            if (enabled) throw error;
+            problem ||= error;
           }
         }
+        if (problem) throw problem;
       },
     };
   } catch (error) {
-    await close();
+    try {
+      await close();
+    } catch {
+      throw failure('desktop-cleanup-unverified');
+    }
     throw error;
   }
 }

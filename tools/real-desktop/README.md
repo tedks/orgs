@@ -55,14 +55,15 @@ real-desktop release demo
 
 `start` returns the origin, custody mode, viewer count, and exact viewer
 socket for the lease. `open NAME URL` opens another URL at the approved
-origin. `inspect NAME` binds the current top-level document, lists visible
-controls, and pins the elements with unique ID selectors in its result.
+origin. Run `inspect NAME` after every start or open. It binds the current
+top-level document, lists visible controls, and pins the elements with
+unique ID selectors in its result.
 Use `inspect NAME CSS` after that to pin a different unique visible
 element. `read NAME CSS` reads a visible element's rendered text.
 
 Use `click NAME CSS` or pipe ordinary UTF-8 text to `input NAME CSS` once
-the exact selector is pinned. For example, on a page with a text field
-named `summary`:
+the exact selector is pinned. These commands use a text field with
+the ID `summary`.
 
 ```sh
 real-desktop inspect demo '#summary'
@@ -70,15 +71,20 @@ printf '%s' 'Sample message' | real-desktop input demo '#summary'
 ```
 
 Clicks and input validate the original document and target identity again
-in Chrome immediately before acting. A navigation requires a fresh
-`inspect NAME`. An element replacement requires inspecting the new
-element. The CLI acts on the top-level DOM and uses DOM clicks and input
-events. Frames, shadow roots, browser chrome, and sites that require
-trusted native events need an attended operation. The origin boundary
-applies to driver commands. Direct links and form targets at another origin are refused. Chrome may
-still follow page-script navigation or redirects and load cross-origin
-resources. An off-origin page denies driver
-actions. Use `open` to return to an approved URL.
+in Chrome immediately before acting. A click receipt confirms dispatch.
+New tabs and popups are closed even when a click receipt succeeds. A
+navigation requires a fresh `inspect NAME`. An element replacement requires
+inspecting the new element. The CLI acts on the top-level DOM and uses DOM
+clicks and input events. Invalid numeric input is rejected before events
+are dispatched. Frames, shadow roots, browser chrome, and sites that
+require trusted native events need an attended operation.
+
+The driver checks direct link and native form destinations, including
+forms activated through labels, before dispatching a click. It rejects
+destinations outside the approved origin. Page scripts can change
+destinations during an event, and Chrome can follow redirects or load
+cross-origin resources. An off-origin page denies driver actions. Use
+`open` to return to an approved URL.
 
 Use the driver for ordinary page content and nonsensitive input. Keep
 passwords, tokens, payment details, and other secrets out of driver
@@ -98,9 +104,11 @@ vncviewer -ViewOnly=1 -Shared=1 -AcceptClipboard=0 -SendClipboard=0 "$viewer_soc
 
 For interactive control, disconnect the current viewers, run
 `real-desktop attach demo`, and give the returned socket only to the
-authorized operator. They connect with `-ViewOnly=0`. Until return, the
-CLI refuses driving commands. Clipboard transfer is disabled at the
-display server in both modes. This is a separate virtual desktop.
+authorized operator. They connect with `-ViewOnly=0`. Operator mode grants
+keyboard and pointer input to any viewer with access to the socket. Close
+every other viewer and forward before granting operator control. Until
+return, the CLI refuses driving commands. Clipboard transfer is disabled
+at the display server in both modes. This is a separate virtual desktop.
 
 For remote viewing, the operator can forward the exact remote Unix
 socket through authorized SSH. Set `local_socket` to a fresh socket path
@@ -115,9 +123,13 @@ ssh -NT -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 \
 Use `"$local_socket"` with the viewer and close both viewer and forward
 when done. Confirm the operator's return and check `status` reports zero
 connected viewers. Run `real-desktop return demo`, then `inspect` to
-re-establish the current document. An idle SSH forward can survive
-viewer disconnect, so the zero count only establishes server-side
-viewer state. Keep the socket path private. Anyone acting as the
+re-establish the current document. A failed attach reports
+`viewer-attach-failed` when the server verifies input is disabled again.
+Inspect again before driving. A `viewer-input-held` error means the
+driver is suspended and input permissions are uncertain. Close every
+viewer and forward, then retry `return` to verify input is disabled,
+or release the lease. An idle SSH forward can survive viewer disconnect,
+so the zero count only establishes server-side viewer state. Keep the socket path private. Anyone acting as the
 desktop's Unix account can access that account's leases.
 
 ## Release and recover
@@ -125,12 +137,21 @@ desktop's Unix account can access that account's leases.
 `release NAME` stops the owned browser and virtual desktop and removes
 their private lease directory. It refuses release while an interactive
 viewer is connected. A successful receipt contains `"released":true`.
-A lease stays available until release, browser exit, or host session
-cleanup. Lease files live under
+A lease stays available until release, browser exit, a driver deadline,
+or host session cleanup. Lease files live under
 `$XDG_RUNTIME_DIR/real-desktop/NAME`. Leases are temporary and are not
 restored after reboot.
 
-Inspect `status` before retrying an interrupted operation. A failure or
-timeout does not prove a page action had no effect. If cleanup cannot
-be verified, preserve the exact lease directory for the host owner to
-check. Avoid deleting shared X11 files or stopping unrelated processes.
+The driver's `operation-timeout` receipt initiates shutdown of the whole
+lease, including its profile. The outcome of the page action remains
+unknown. Check `status` for teardown and independently verify any
+possible page-side effect before attempting the action again.
+
+When `start` returns an ambiguous result, wait for startup to settle and
+check `status NAME`. If the exact lease is available, confirm its origin
+and inspect it or release it. An unacknowledged startup attempts its own
+cleanup. If `status` returns `lease-unavailable` and the named directory
+remains, preserve it for the host owner and use a new name only after
+resolving the original attempt. An unverified proof retains its owner-only
+`rd-proof-*` runtime for the same reason. Avoid deleting shared X11 files
+or stopping unrelated processes.

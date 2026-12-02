@@ -2,19 +2,7 @@
 
 const { chromium } = require('playwright-core');
 const { failure } = require('./desktop.cjs');
-
-function httpUrl(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw failure('invalid-url');
-  }
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
-    throw failure('invalid-url');
-  }
-  return url;
-}
+const { httpUrl } = require('./protocol.cjs');
 
 // Chrome runs this bridge in an isolated world. Its document and element references
 // stay inside the renderer and can be checked in the same task as a DOM action.
@@ -22,6 +10,25 @@ function createBridge() {
   const originalDocument = document;
   const originalHref = location.href;
   const targets = new Map();
+  const labelControl = node => node.closest('label')?.control || null;
+  const witness = target => ({ target, labelControl: labelControl(target) });
+  function approvedActivation(target, origin) {
+    const anchor = target.closest('a[href], area[href]');
+    const control = target.closest('button, input');
+    const form = control?.form;
+    const destinations = [];
+    if (anchor) destinations.push(anchor.href);
+    if (form && ['submit', 'image'].includes(control.type)) {
+      const action = control.hasAttribute('formaction') ?
+        control.getAttribute('formaction') : Element.prototype.getAttribute.call(form, 'action');
+      destinations.push(action || location.href);
+    }
+    return destinations.every(destination => {
+      const url = new URL(destination, document.baseURI);
+      return url.origin === origin && ['http:', 'https:'].includes(url.protocol) &&
+        !url.username && !url.password;
+    });
+  }
 
   return {
     action(kind, selector, value, href, origin) {
@@ -40,7 +47,7 @@ function createBridge() {
           const id = node.getAttribute('id');
           const css = id ? '#' + CSS.escape(id) : undefined;
           const unique = css && document.querySelectorAll(css).length === 1;
-          if (unique) targets.set(css, node);
+          if (unique) targets.set(css, witness(node));
           items.push({
             tag: node.localName,
             role: (node.getAttribute('role') || '').slice(0, 80),
@@ -67,11 +74,15 @@ function createBridge() {
         if (targets.size >= 128 && !targets.has(selector)) {
           return { error: 'target-limit-reached' };
         }
-        targets.set(selector, target);
+        targets.set(selector, witness(target));
         return { tag: target.localName, selector };
       }
-      if ((kind === 'click' || kind === 'input') && targets.get(selector) !== target) {
-        return { error: targets.has(selector) ? 'target-changed' : 'target-inspect-required' };
+      if (kind === 'click' || kind === 'input') {
+        const original = targets.get(selector);
+        if (!original) return { error: 'target-inspect-required' };
+        if (original.target !== target || original.labelControl !== labelControl(target)) {
+          return { error: 'target-changed' };
+        }
       }
       if (kind === 'read') {
         return { text: (target.innerText || '').slice(0, 8000) };
@@ -80,15 +91,10 @@ function createBridge() {
         return { error: 'target-disabled' };
       }
       if (kind === 'click') {
-        const anchor = target.closest('a[href], area[href]');
-        const button = target.closest('button, input');
-        const submits = button?.form && ['submit', 'image'].includes(button.type);
-        const destination = anchor?.href ||
-          (submits ? (button.hasAttribute('formaction') ? button.formAction : button.form.action) : null);
-        if (destination) {
-          const url = new URL(destination, location.href);
-          if (url.origin !== origin || !['http:', 'https:'].includes(url.protocol) ||
-              url.username || url.password) return { error: 'origin-not-approved' };
+        const delegated = labelControl(target);
+        if (!approvedActivation(target, origin) ||
+            (delegated && !approvedActivation(delegated, origin))) {
+          return { error: 'origin-not-approved' };
         }
         HTMLElement.prototype.click.call(target);
         return {};
@@ -97,7 +103,13 @@ function createBridge() {
         if (target.readOnly || !['text', 'search', 'email', 'url', 'tel', 'number'].includes(target.type)) {
           return { error: 'unsupported-input-target' };
         }
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(target, value);
+        const { get, set } = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        const previous = get.call(target);
+        set.call(target, value);
+        if (target.type === 'number' && get.call(target) !== value) {
+          set.call(target, previous);
+          return { error: 'input-value-rejected' };
+        }
       } else if (target instanceof HTMLTextAreaElement && !target.readOnly) {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(target, value);
       } else if (target.isContentEditable) {
@@ -206,7 +218,7 @@ async function browser(root, desktop, origin, chrome) {
         if (httpUrl(url).origin !== origin) throw failure('origin-not-approved');
         invalidate();
         await page.goto(url, { timeout: 8000, waitUntil: 'domcontentloaded' });
-        await bind();
+        checkOrigin();
         return {};
       },
       async inspect(selector) {
@@ -224,4 +236,4 @@ async function browser(root, desktop, origin, chrome) {
   }
 }
 
-module.exports = { browser, httpUrl };
+module.exports = { browser };

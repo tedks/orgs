@@ -8,8 +8,33 @@ const { failure, privateDirectory } = require('./desktop.cjs');
 const MAX_INPUT = 16384;
 const MAX_MESSAGE = 1024 * 1024;
 
-async function parentDirectory() {
-  const runtime = process.env.XDG_RUNTIME_DIR;
+const commands = new Set(['status','open','inspect','read','click','input','attach','return','release']);
+
+function httpUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw failure('invalid-url');
+  }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
+    throw failure('invalid-url');
+  }
+  return url;
+}
+
+function validate(msg) {
+  if (!msg || typeof msg !== 'object' || !commands.has(msg.command)) throw failure('invalid-command');
+  const { command, arg, value } = msg;
+  if ((['read','click','input'].includes(command) || (command === 'inspect' && arg !== undefined)) &&
+      (typeof arg !== 'string' || !arg.trim() || arg.length > 512)) throw failure('invalid-selector');
+  if (command === 'open' && (typeof arg !== 'string' || arg.length > 4096)) throw failure('invalid-url');
+  if (command === 'input' && (typeof value !== 'string' || value.includes('\0') || Buffer.byteLength(value) > MAX_INPUT)) {
+    throw failure('invalid-input');
+  }
+}
+
+async function parentDirectory(runtime) {
   if (!runtime || !path.isAbsolute(runtime)) throw failure('runtime-directory-required');
   await privateDirectory(runtime);
   const root = path.join(runtime, 'real-desktop');
@@ -22,11 +47,11 @@ async function parentDirectory() {
   return root;
 }
 
-async function leasePath(name) {
+async function leasePath(name, runtime = process.env.XDG_RUNTIME_DIR) {
   if (typeof name !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$/u.test(name)) {
     throw failure('invalid-lease-name');
   }
-  const root = path.join(await parentDirectory(), name);
+  const root = path.join(await parentDirectory(runtime), name);
   if (Buffer.byteLength(path.join(root, 'control.sock')) > 100) throw failure('socket-path-too-long');
   return root;
 }
@@ -97,4 +122,4 @@ async function request(root, payload, timeout = 32000) {
   }
 }
 
-module.exports = { MAX_INPUT, leasePath, line, request };
+module.exports = { MAX_INPUT, httpUrl, leasePath, line, request, validate };

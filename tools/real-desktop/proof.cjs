@@ -1,12 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
-const { command, failure, openDesktop, start, stop, waitFor } = require('./desktop.cjs');
+const { command, failure, openDesktop, privateDirectory, start, stop, waitFor } = require('./desktop.cjs');
 const { leasePath } = require('./protocol.cjs');
 
 const ready = [217, 231, 255];
@@ -35,11 +34,21 @@ function fixture(outside) {
         <style>body{background:${rgb(ready)};font:22px sans-serif;margin:30px}</style>
         <p id="state">Ready</p>
         <input id="text" aria-label="Fixture input">
+        <input id="number" type="number" value="4" aria-label="Fixture number">
+        <p id="number-echo">4</p>
         <input id="masked" type="password" value="invented-hidden-value" aria-label="Masked fixture">
         <button id="replace" type="button">Replace</button>
         <button type="button" class="custom">Custom</button>
         <button id="apply" type="button">Apply</button>
-        ${outside ? `<a id="outside" href="${outside}/sentinel">Other origin</a>` : ''}
+        ${outside ? `
+          <a id="outside" href="${outside}/sentinel">Other origin</a>
+          <form action="${outside}/sentinel">
+            <input name="action">
+            <button id="send-outside" type="submit">Send</button>
+          </form>
+          <label for="send-outside"><span id="outside-label">Other origin via label</span></label>` : ''}
+        <input id="check" type="checkbox">
+        <label id="local-label" for="check">Toggle a fixture checkbox</label>
         <a id="next" href="/next">Next page</a>
         <script>
           window.addEventListener('keydown', event => {
@@ -51,6 +60,12 @@ function fixture(outside) {
           document.getElementById('replace').onclick = () => {
             const target = document.getElementById('text');
             target.replaceWith(target.cloneNode());
+          };
+          document.getElementById('number').onchange = event => {
+            document.getElementById('number-echo').textContent = event.target.value;
+          };
+          document.getElementById('check').onchange = () => {
+            document.getElementById('state').textContent = 'Local label observed';
           };
           document.getElementById('apply').onclick = () => {
             if (document.getElementById('text').value === 'Sample message') {
@@ -70,10 +85,11 @@ function fixture(outside) {
   });
 }
 
-function cli(args, input) {
+function cli(runtime, args, input) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(__dirname, 'real-desktop'), ...args], {
       stdio: ['pipe','pipe','pipe'],
+      env: { ...process.env, XDG_RUNTIME_DIR: runtime },
     });
     const out = [];
     const err = [];
@@ -142,64 +158,110 @@ function typeOnViewer(display) {
   command('python3', ['-c', script], { env: display.env });
 }
 
+async function releaseLease(run, name, root) {
+  const retryable = new Set([
+    'lease-unavailable', 'lease-busy', 'connection-closed', 'operator-viewer-still-connected',
+  ]);
+  if (!await waitFor(async () => {
+    try {
+      await privateDirectory(root);
+    } catch (error) {
+      if (error.code === 'ENOENT') return true;
+      throw error;
+    }
+    try {
+      assert.deepEqual(await run(['release', name]), { released: true });
+      return true;
+    } catch (error) {
+      if (retryable.has(error.code)) return false;
+      throw error;
+    }
+  }, 14000)) throw failure('proof-lease-cleanup-unverified');
+  await assert.rejects(fs.lstat(root), { code: 'ENOENT' });
+}
+
 async function proof() {
-  const suffix = randomBytes(5).toString('hex');
-  const a = 'proof-a-' + suffix;
-  const b = 'proof-b-' + suffix;
-  const roots = await Promise.all([leasePath(a), leasePath(b)]);
-  let browserA, browserB, independent, viewer, viewerRoot, first, second;
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  if (!runtime || !path.isAbsolute(runtime)) throw failure('runtime-directory-required');
+  await privateDirectory(runtime);
+  const root = await fs.mkdtemp(path.join(runtime, 'rd-proof-'));
+  const run = (args, input) => cli(root, args, input);
+  const names = ['first', 'second'];
+  const [a, b] = names;
+  const roots = [];
+  const viewerRoot = path.join(root, 'viewer');
+  let independent, viewer, first, second, retainViewer = false;
   try {
+    for (const name of names) roots.push(await leasePath(name, root));
     second = await fixture();
     first = await fixture(second.origin);
     const startups = await Promise.allSettled([
-      cli(['start', a, '--origin', first.origin]),
-      cli(['start', b, '--origin', second.origin]),
+      run(['start', a, '--origin', first.origin]),
+      run(['start', b, '--origin', second.origin]),
     ]);
-    if (startups[0].status === 'fulfilled') browserA = startups[0].value;
-    if (startups[1].status === 'fulfilled') browserB = startups[1].value;
     const failed = startups.find(item => item.status === 'rejected');
     if (failed) throw failed.reason;
+    const [browserA, browserB] = startups.map(item => item.value);
     assert.notEqual(browserA.viewer_socket, browserB.viewer_socket);
-    viewerRoot = await fs.mkdtemp(path.join(process.env.XDG_RUNTIME_DIR, 'desktop-viewer-'));
-    independent = await openDesktop(viewerRoot);
+    await assert.rejects(run(['read', a, '#state']), { code: 'inspect-required' });
+    await run(['inspect', b]);
+    await fs.mkdir(viewerRoot, { mode: 0o700 });
+    try {
+      independent = await openDesktop(viewerRoot);
+    } catch (error) {
+      retainViewer = error.code === 'desktop-cleanup-unverified';
+      throw error;
+    }
     viewer = start('vncviewer', [
-      '-ViewOnly=1', '-FullScreen=1', '-Shared=1', '-AcceptClipboard=0', '-SendClipboard=0',
+      '-ViewOnly=0', '-FullScreen=1', '-Shared=1', '-AcceptClipboard=0', '-SendClipboard=0',
       browserA.viewer_socket,
     ], independent.env);
     if (!await waitFor(() => viewerPixel(independent, ready), 6000)) {
       throw failure('proof-viewer-before-unverified');
     }
-    const observed = await cli(['inspect', a]);
+    typeOnViewer(independent);
+    if (!viewerPixel(independent, ready)) throw failure('proof-viewer-input-not-blocked');
+    const observed = await run(['inspect', a]);
     assert(observed.items.some(item => item.selector === '#apply'));
     assert(!JSON.stringify(observed).includes('invented-hidden-value'));
-    assert.deepEqual(await cli(['read', a, '#state']), { text: 'Ready' });
-    await assert.rejects(cli(['input', a, '#masked'], 'synthetic'), { code: 'unsupported-input-target' });
-    await assert.rejects(cli(['open', a, second.origin + '/sentinel']), { code: 'origin-not-approved' });
-    await assert.rejects(cli(['click', a, '#outside']), { code: 'origin-not-approved' });
+    assert.deepEqual(await run(['read', a, '#state']), { text: 'Ready' });
+    await assert.rejects(run(['input', a, '#masked'], 'synthetic'), { code: 'unsupported-input-target' });
+    await assert.rejects(run(['input', a, '#number'], 'letters'), { code: 'input-value-rejected' });
+    assert.deepEqual(await run(['read', a, '#number-echo']), { text: '4' });
+    await run(['input', a, '#number'], '21');
+    assert.deepEqual(await run(['read', a, '#number-echo']), { text: '21' });
+    await assert.rejects(run(['open', a, second.origin + '/sentinel']), { code: 'origin-not-approved' });
+    await assert.rejects(run(['click', a, '#outside']), { code: 'origin-not-approved' });
+    await assert.rejects(run(['click', a, '#send-outside']), { code: 'origin-not-approved' });
+    await run(['inspect', a, '#outside-label']);
+    await assert.rejects(run(['click', a, '#outside-label']), { code: 'origin-not-approved' });
     assert.equal(second.unwanted(), 0);
-    await assert.rejects(cli(['click', a, '.custom']), { code: 'target-inspect-required' });
-    assert.deepEqual(await cli(['inspect', a, '.custom']), { tag: 'button', selector: '.custom' });
-    await cli(['click', a, '.custom']);
-    await cli(['click', a, '#replace']);
-    await assert.rejects(cli(['input', a, '#text'], 'Sample message'), { code: 'target-changed' });
-    await cli(['inspect', a, '#text']);
-    await cli(['input', a, '#text'], 'Sample message');
-    await cli(['click', a, '#apply']);
-    assert.deepEqual(await cli(['read', a, '#state']), { text: 'Applied' });
+    await run(['inspect', a, '#local-label']);
+    await run(['click', a, '#local-label']);
+    assert.deepEqual(await run(['read', a, '#state']), { text: 'Local label observed' });
+    await assert.rejects(run(['click', a, '.custom']), { code: 'target-inspect-required' });
+    assert.deepEqual(await run(['inspect', a, '.custom']), { tag: 'button', selector: '.custom' });
+    await run(['click', a, '.custom']);
+    await run(['click', a, '#replace']);
+    await assert.rejects(run(['input', a, '#text'], 'Sample message'), { code: 'target-changed' });
+    await run(['inspect', a, '#text']);
+    await run(['input', a, '#text'], 'Sample message');
+    await run(['click', a, '#apply']);
+    assert.deepEqual(await run(['read', a, '#state']), { text: 'Applied' });
     if (!await waitFor(() => viewerPixel(independent, complete), 6000)) {
       throw failure('proof-viewer-after-unverified');
     }
-    assert.deepEqual(await cli(['read', b, '#state']), { text: 'Ready' });
-    await assert.rejects(cli(['attach', a]), { code: 'viewer-still-connected' });
+    assert.deepEqual(await run(['read', b, '#state']), { text: 'Ready' });
+    await assert.rejects(run(['attach', a]), { code: 'viewer-still-connected' });
     async function detach() {
       await stop(viewer);
       viewer = null;
-      if (!await waitFor(async () => (await cli(['status', a])).viewers === 0)) {
+      if (!await waitFor(async () => (await run(['status', a])).viewers === 0)) {
         throw failure('proof-viewer-release-unverified');
       }
     }
     await detach();
-    assert.equal((await cli(['attach', a])).mode, 'operator');
+    assert.equal((await run(['attach', a])).mode, 'operator');
     viewer = start('vncviewer', [
       '-ViewOnly=0', '-FullScreen=1', '-Shared=1', '-AcceptClipboard=0', '-SendClipboard=0',
       browserA.viewer_socket,
@@ -207,63 +269,60 @@ async function proof() {
     if (!await waitFor(() => viewerPixel(independent, complete), 6000)) {
       throw failure('proof-operator-attach-unverified');
     }
-    await assert.rejects(cli(['click', a, '#apply']), { code: 'operator-in-control' });
-    await assert.rejects(cli(['return', a]), { code: 'operator-viewer-still-connected' });
+    await assert.rejects(run(['click', a, '#apply']), { code: 'operator-in-control' });
+    await assert.rejects(run(['return', a]), { code: 'operator-viewer-still-connected' });
     typeOnViewer(independent);
     if (!await waitFor(() => viewerPixel(independent, operatorSeen), 6000)) {
       throw failure('proof-operator-input-unverified');
     }
     await detach();
-    assert.equal((await cli(['return', a])).mode, 'automation');
-    await assert.rejects(cli(['read', a, '#state']), { code: 'inspect-required' });
-    await cli(['inspect', a]);
-    assert.deepEqual(await cli(['read', a, '#state']), { text: 'Operator observed' });
-    await cli(['click', a, '#next']);
+    assert.equal((await run(['return', a])).mode, 'automation');
+    await assert.rejects(run(['read', a, '#state']), { code: 'inspect-required' });
+    await run(['inspect', a]);
+    assert.deepEqual(await run(['read', a, '#state']), { text: 'Operator observed' });
+    await run(['click', a, '#next']);
     assert(await waitFor(first.next));
     assert(await waitFor(async () => {
       try {
-        await cli(['read', a, '#state']);
+        await run(['read', a, '#state']);
         return false;
       } catch (error) {
         return error.code === 'inspect-required';
       }
     }));
-    await cli(['inspect', a]);
-    assert.deepEqual(await cli(['read', a, '#new-state']), { text: 'Next' });
-    assert.deepEqual(await cli(['release', a]), { released: true });
-    browserA = null;
-    await assert.rejects(fs.lstat(roots[0]), { code: 'ENOENT' });
-    await assert.rejects(cli(['status', a]), { code: 'lease-unavailable' });
-    assert.deepEqual(await cli(['read', b, '#state']), { text: 'Ready' });
+    await run(['inspect', a]);
+    assert.deepEqual(await run(['read', a, '#new-state']), { text: 'Next' });
+    await releaseLease(run, a, roots[0]);
+    await assert.rejects(run(['status', a]), { code: 'lease-unavailable' });
+    assert.deepEqual(await run(['read', b, '#state']), { text: 'Ready' });
   } finally {
-    let error;
-    // Retain the independent runtime if release of its processes cannot be verified.
+    // The whole runtime is exclusively owned, including leases whose launch
+    // returned no usable receipt. Never remove it while a lease remains.
+    let error = retainViewer ? failure('desktop-cleanup-unverified') : null;
     try {
       await stop(viewer);
-      if (independent) await independent.close();
-      if (viewerRoot) await fs.rm(viewerRoot, { recursive: true });
     } catch (fault) {
-      error = fault;
+      error ||= fault;
     }
-    const cleanup = [];
-    if (browserA) cleanup.push(() => cli(['release', a]));
-    if (browserB) cleanup.push(() => cli(['release', b]));
-    if (first) cleanup.push(() => first.close());
-    if (second) cleanup.push(() => second.close());
-    for (const finish of cleanup) {
-      try {
-        await finish();
-      } catch (fault) {
-        error ||= fault;
-      }
+    try {
+      if (independent) await independent.close();
+    } catch (fault) {
+      error ||= fault;
     }
-    if (error) throw error;
+    const cleanup = roots.map((lease, index) => releaseLease(run, names[index], lease));
+    if (first) cleanup.push(first.close());
+    if (second) cleanup.push(second.close());
+    const results = await Promise.allSettled(cleanup);
+    const failed = results.find(item => item.status === 'rejected');
+    if (error || failed) throw error || failed.reason;
+    await privateDirectory(root);
+    await fs.rm(root, { recursive: true });
   }
-  await assert.rejects(fs.lstat(roots[1]), { code: 'ENOENT' });
   return {
     proof: 'passed', fixture: 'loopback', viewer: 'independent-tigervnc',
     phases: ['ready','applied','operator-observed'], concurrent_lease_isolation: true,
-    origin_document_and_element_scope: true, operator_return: true, released: true,
+    origin_document_and_element_scope: true, viewer_input_blocked_during_automation: true,
+    operator_return: true, released: true,
   };
 }
 

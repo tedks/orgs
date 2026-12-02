@@ -6,7 +6,7 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { failure, privateDirectory } = require('./desktop.cjs');
-const { MAX_INPUT, leasePath, request } = require('./protocol.cjs');
+const { MAX_INPUT, httpUrl, leasePath, request } = require('./protocol.cjs');
 
 const help = [
   'real-desktop start NAME --origin ORIGIN [--url URL]',
@@ -41,16 +41,15 @@ async function start(root, options) {
   if (![2, 4].includes(options.length) || options[0] !== '--origin' ||
       (options.length === 4 && options[2] !== '--url')) throw failure('invalid-start-options');
   if (options.some(arg => arg.length > 3800)) throw failure('invalid-url');
-  let httpUrl;
-  try {
-    ({ httpUrl } = require('./browser.cjs'));
-  } catch {
-    throw failure('playwright-dependency-unavailable');
-  }
   const reference = httpUrl(options[1]);
   if (reference.href !== reference.origin + '/') throw failure('invalid-origin');
   const url = httpUrl(options[3] || reference.href);
   if (url.origin !== reference.origin) throw failure('origin-not-approved');
+  try {
+    require.resolve('playwright-core');
+  } catch {
+    throw failure('playwright-dependency-unavailable');
+  }
   const chrome = process.env.REAL_DESKTOP_CHROME;
   if (chrome) {
     try {
@@ -91,6 +90,14 @@ async function start(root, options) {
       child.once('exit', () => finish());
       child.once('error', () => finish());
     });
+    const status = await request(root, { command: 'status' });
+    await new Promise((resolve, reject) => {
+      child.send({ accept: true }, error => {
+        if (error) reject(failure('startup-unconfirmed'));
+        else resolve();
+      });
+    });
+    return status;
   } catch (error) {
     if (!child?.pid) {
       await privateDirectory(root);
@@ -102,7 +109,6 @@ async function start(root, options) {
     if (child?.connected) child.disconnect();
     if (child) child.unref();
   }
-  return request(root, { command: 'status' });
 }
 
 async function main(command, name, options) {

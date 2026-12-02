@@ -14,6 +14,7 @@ interrupting the other.
 - [x] Define the command, viewer custody, and source install interfaces.
 - [x] Implement scoped browser actions, lease ownership, release, and the skill.
 - [x] Verify invented loopback data with an independent interactive viewer.
+- [x] Add lightweight CLI and protocol coverage to the portable tool suite.
 - [ ] Complete publication review and independent installation verification.
 
 ## Surprises and discoveries
@@ -63,20 +64,22 @@ the X11 and XTest shared libraries, and TigerVNC vncviewer.
     ./real-desktop proof
 
 Expect a JSON receipt with proof set to passed and the phases ready,
-applied, and operator-observed. The view-only client sees the first two
-phases. The third requires real keyboard input after custody is granted.
+applied, and operator-observed. The same interactive-capable viewer sees all three phases. Input is
+rejected by the server during automation and accepted after custody is granted.
 The proof also exercises automatic action rejection under operator
 custody, target replacement and navigation rejection, and intact access
-to the second lease after releasing the first. Run the repository's
-portable tool checks from the repository root with
-`nix develop --command bazel test //:portable_tools_test`.
+to the second lease after releasing the first. Run
+`nix develop --command bazel test //:portable_tools_test` from the
+repository root to check the CLI and socket protocol without a desktop.
 
 ## Idempotence and recovery
 
 The proof generates new loopback ports and lease names on each run and
 releases its resources. Ordinary leases remain until release, browser
-exit, or runtime cleanup. Keep an unverified lease directory for precise
-host owner inspection and preserve other leases.
+exit, driver timeout, or runtime cleanup. The proof reconciles named
+leases in its own private runtime even if it loses a startup receipt.
+Keep an unverified lease directory for precise host owner inspection
+and preserve other leases.
 
 ## Interfaces and dependencies
 
@@ -89,3 +92,6 @@ installed entrypoint.
 
 Initial implementation incorporates the real viewer input check and original
 element continuity discovered during proof development.
+
+The review follow-up adds startup recovery, native label validation,
+custody rollback or hold, and explicit timeout behavior.
