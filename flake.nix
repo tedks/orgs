@@ -170,7 +170,7 @@
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ nixpkgs-bazel.legacyPackages.${system}.bazel_8 pkgs.bash pkgs.coreutils pkgs.gitMinimal ];
+        packages = [ nixpkgs-bazel.legacyPackages.${system}.bazel_8 pkgs.bash pkgs.coreutils pkgs.gitMinimal pkgs.nodejs_22 ];
       };
     };
 }

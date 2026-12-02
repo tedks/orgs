@@ -1,0 +1,16 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+sh_test(
+    name = "cli_test",
+    srcs = ["test-cli.sh"],
+    data = [
+        "desktop.cjs",
+        "protocol.cjs",
+        "real-desktop",
+        "test-cli.cjs",
+    ],
+    env_inherit = ["PATH"],
+    tags = ["no-remote"],
+)

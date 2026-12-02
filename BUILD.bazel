@@ -8,6 +8,7 @@ test_suite(
         "//tools/publication_guard:publication_guard_test",
         "//tools/quota_reset:monitor_mutation_test",
         "//tools/quota_reset:monitor_test",
+        "//tools/real-desktop:cli_test",
         "//tools/standup:standup_test",
     ],
 )

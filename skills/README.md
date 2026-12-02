@@ -51,11 +51,12 @@ of the skills wrap.
 ## Reusable agent tooling
 
 The same `skills/` directory also holds reusable skills for agent control,
-review, issue tracking, repository setup, retirement, usage, and host
-inspection. These include `ask-agent`, `council-review`, `host-hygiene`,
-`initialize-repo`, `issue-tracking`, `lean-automation`, `retire-agent`,
-`spawn-agent`, `stacked-prs`, `usage`, and `where`. Their shared configuration
-and native identity helpers live under `_shared/`. Their own `SKILL.md` files
+review, issue tracking, repository setup, retirement, usage, host
+inspection, and isolated browser operation. These include `ask-agent`,
+`council-review`, `host-hygiene`, `initialize-repo`, `issue-tracking`,
+`lean-automation`, `real-desktop`, `retire-agent`, `spawn-agent`,
+`stacked-prs`, `usage`, and `where`. Their shared configuration and
+native identity helpers live under `_shared/`. Their own `SKILL.md` files
 and relative scripts are the authoritative instructions. The
 `harness-control/` package and root `flake.nix` use the same helpers.
 The installed configuration name `agent-skills`, its environment variable
