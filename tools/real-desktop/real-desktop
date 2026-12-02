@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs/promises');
+const { constants } = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { failure, privateDirectory } = require('./desktop.cjs');
+const { MAX_INPUT, leasePath, request } = require('./protocol.cjs');
+
+const help = [
+  'real-desktop start NAME --origin ORIGIN [--url URL]',
+  'real-desktop status|attach|return|release NAME',
+  'real-desktop inspect NAME [CSS]',
+  'real-desktop open NAME URL',
+  'real-desktop read|click|input NAME CSS',
+  'real-desktop proof',
+  'Pass input text through stdin. Commands return one JSON line.',
+].join('\n');
+
+async function input() {
+  if (process.stdin.isTTY) throw failure('input-needs-pipe');
+  let size = 0;
+  const parts = [];
+  for await (const data of process.stdin) {
+    size += data.length;
+    if (size > MAX_INPUT) throw failure('input-too-large');
+    parts.push(data);
+  }
+  let value;
+  try {
+    value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(parts));
+  } catch {
+    throw failure('invalid-input');
+  }
+  if (value.includes('\0')) throw failure('invalid-input');
+  return value;
+}
+
+async function start(root, options) {
+  if (![2, 4].includes(options.length) || options[0] !== '--origin' ||
+      (options.length === 4 && options[2] !== '--url')) throw failure('invalid-start-options');
+  if (options.some(arg => arg.length > 3800)) throw failure('invalid-url');
+  let httpUrl;
+  try {
+    ({ httpUrl } = require('./browser.cjs'));
+  } catch {
+    throw failure('playwright-dependency-unavailable');
+  }
+  const reference = httpUrl(options[1]);
+  if (reference.href !== reference.origin + '/') throw failure('invalid-origin');
+  const url = httpUrl(options[3] || reference.href);
+  if (url.origin !== reference.origin) throw failure('origin-not-approved');
+  const chrome = process.env.REAL_DESKTOP_CHROME;
+  if (chrome) {
+    try {
+      if (!path.isAbsolute(chrome) || !(await fs.stat(chrome)).isFile()) throw new Error();
+      await fs.access(chrome, constants.X_OK);
+    } catch {
+      throw failure('invalid-chrome-executable');
+    }
+  }
+  try {
+    await fs.mkdir(root, { mode: 0o700 });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw failure('lease-exists');
+    throw error;
+  }
+  const record = path.join(root, 'start.json');
+  let child;
+  try {
+    await fs.writeFile(record, JSON.stringify({ origin: reference.origin, url: url.href, chrome }),
+                       { mode: 0o600, flag: 'wx' });
+    // The short-lived parent IPC reports startup. The running lease uses its Unix socket.
+    child = spawn(process.execPath, [path.join(__dirname, 'server.cjs'), root], {
+      detached: true, stdio: ['ignore','ignore','ignore','ipc'],
+      env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR },
+    });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(failure('startup-unconfirmed')), 45000);
+      function finish(result) {
+        clearTimeout(timer);
+        if (result?.ready === true) resolve();
+        else {
+          const error = result?.error;
+          reject(failure(typeof error === 'string' && /^[a-z-]{1,50}$/u.test(error)
+            ? error : 'startup-failed'));
+        }
+      }
+      child.once('message', finish);
+      child.once('exit', () => finish());
+      child.once('error', () => finish());
+    });
+  } catch (error) {
+    if (!child?.pid) {
+      await privateDirectory(root);
+      await fs.unlink(record).catch(() => {});
+      await fs.rmdir(root).catch(() => {});
+    }
+    throw error;
+  } finally {
+    if (child?.connected) child.disconnect();
+    if (child) child.unref();
+  }
+  return request(root, { command: 'status' });
+}
+
+async function main(command, name, options) {
+  if (!command || command === '--help' || command === '-h') {
+    if (name) throw failure('unexpected-arguments');
+    process.stdout.write(help + '\n');
+    return undefined;
+  }
+  if (command === 'proof') {
+    if (name) throw failure('unexpected-arguments');
+    return require('./proof.cjs').proof();
+  }
+  const plain = ['status','attach','return','release'];
+  const withArg = ['open','read','click','input'];
+  if (!['start', 'inspect'].includes(command) && !plain.includes(command) && !withArg.includes(command)) {
+    throw failure('invalid-command');
+  }
+  if ((command === 'inspect' && options.length > 1) ||
+      (plain.includes(command) && options.length !== 0) ||
+      (withArg.includes(command) && options.length !== 1)) throw failure('unexpected-arguments');
+  const root = await leasePath(name);
+  if (command === 'start') return start(root, options);
+  return request(root, {
+    command, ...(options.length ? { arg: options[0] } : {}),
+    ...(command === 'input' ? { value: await input() } : {}),
+  });
+}
+
+process.umask(0o077);
+main(process.argv[2], process.argv[3], process.argv.slice(4)).then(result => {
+  if (result !== undefined) process.stdout.write(JSON.stringify(result) + '\n');
+}).catch(error => {
+  const code = error?.code;
+  const safe = typeof code === 'string' && /^[a-z-]{1,50}$/u.test(code) ? code : 'command-failed';
+  process.stderr.write('real-desktop: ' + safe + '\n');
+  process.exitCode = 1;
+});

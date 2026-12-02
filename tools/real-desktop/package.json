@@ -1,0 +1,8 @@
+{
+  "name": "@orgs/real-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {"node": ">=22"},
+  "bin": {"real-desktop": "real-desktop"},
+  "dependencies": {"playwright-core": "1.65.1"}
+}
