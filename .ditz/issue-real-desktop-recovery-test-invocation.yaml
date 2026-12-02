@@ -1,0 +1,17 @@
+id: real-desktop-recovery-test-invocation
+title: 'Real Desktop recovery tests: document the host test in the repo checklist
+  and reject optimized Python for assertion-based checks'
+desc: ""
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-02T01:02:59-00:00
+references: []
+log_events:
+- time: 2026-12-02T01:02:59-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
