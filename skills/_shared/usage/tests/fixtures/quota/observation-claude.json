@@ -1,0 +1,19 @@
+{
+ "schema": "quota-observation/1",
+ "source": "linux-scrape.claude",
+ "observed_at": "2026-11-12T15:00:00Z",
+ "meters": [
+  {
+   "id": "anthropic.seven_day",
+   "used_percent": 62.0,
+   "window_minutes": 10080,
+   "resets_at": "2026-11-14T16:00:00Z"
+  },
+  {
+   "id": "anthropic.seven_day.model.fable",
+   "used_percent": 66,
+   "window_minutes": 10080,
+   "resets_at": "2026-11-14T16:00:00Z"
+  }
+ ]
+}

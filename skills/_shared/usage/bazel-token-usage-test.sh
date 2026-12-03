@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+export HOME="${TEST_TMPDIR:?}/home"
+mkdir -p "$HOME"
+export XDG_CONFIG_HOME="$HOME/config" XDG_STATE_HOME="$HOME/state"
+export XDG_CACHE_HOME="$HOME/cache" XDG_DATA_HOME="$HOME/data"
+export TMUX_TMPDIR="$TEST_TMPDIR"
+unset TMUX SPAWN_TMUX_SOCKET SPAWN_TMUX_LABEL AGENT_SKILLS_TMUX_SOCKET AGENT_SKILLS_CONFIG
+unset TOKEN_USAGE_CONFIG CLAUDE_CONFIG_DIR CODEX_HOME
+exec python3 "$TEST_SRCDIR/$TEST_WORKSPACE/skills/_shared/usage/tests/$1"
