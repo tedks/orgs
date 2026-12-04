@@ -1,0 +1,22 @@
+id: ask-agent-agy-1523-resume-id
+title: Recover verified ask-agent conversation IDs with agy 1.5.23
+desc: On framework0 on December 3, two fresh agy reviews returned complete answers
+  through ask-agent with agy 1.5.23, but --session-id-file stayed empty. The helper
+  reported that it could not read a conversation ID out of the CLI log. This breaks
+  automatic warm continuation. Verify the new client output format with a disposable
+  conversation, update extraction if needed, and prove that a second call resumes
+  exactly that conversation and still rejects a missing or substituted ID. Never infer
+  continuity from response text.
+type: bugfix
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-04T00:25:51-00:00
+references: []
+log_events:
+- time: 2026-12-04T00:25:51-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
