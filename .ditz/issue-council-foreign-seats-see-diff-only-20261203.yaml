@@ -1,0 +1,69 @@
+id: council-foreign-seats-see-diff-only-20261203
+title: 'Council seats do not see the same material: foreign seats get only the diff,
+  and one host staged a zero-context diff'
+desc: 'Observed on relay-takehome by an audit of four formal rounds (PRs #20, #50,
+  #55, #2, both seats each, from the seats'' own logs) and three further rounds on
+  PR #60, 2026-12-03. Reported at Ted''s direction.
+
+
+  1. Foreign seats see only the diff. The skill hands every foreign seat the prompt
+  with the diff inline behind the "do not run any commands" opener. In every sampled
+  round the foreign seat made zero tool calls. It cannot check a claim against a file,
+  read data the change depends on, or see unchanged code beyond the diff''s context
+  lines. Example: on PR #60 the foreign seat flagged a calculation but could not say
+  whether the published figure was wrong, because the inputs were not in its prompt;
+  the native seat recomputed it and found it correct. All assurance that the numbers
+  were right rested on the one seat with tools.
+
+
+  2. No seat is asked to read the pre-change version of a changed file. The native
+  seat is told to read post-change files at the pinned head. In the sampled rounds
+  no seat read a base version; what they saw of the old code was the diff''s removed
+  lines.
+
+
+  3. Defect: one Codex-hosted round (relay-takehome PR #55) staged the diff with zero
+  context lines, so the foreign Claude seat saw changed lines with no surrounding
+  code. The skill''s staging uses plain `git diff`; nothing stops a host from passing
+  -U0, and nothing checks the staged prompt for context.
+
+
+  4. Google seats were empty in every round (quota), so every "council" was two providers.
+
+
+  Why the skill is written this way: headless `claude -p` and `codex exec` may lack
+  permission or network to fetch a PR, and headless agy cannot run commands at all,
+  so inline material is the only thing guaranteed to reach every seat.
+
+
+  Options, not yet decided:
+
+  - Give foreign seats a read-only checkout at the pinned head (git archive or a detached
+  worktree) and permit reads there, keeping network off.
+
+  - Or include the full post-change text of each changed file in the foreign prompt.
+
+  - Have the staging helper refuse a diff with fewer than three context lines, and
+  record the context width in the round record.
+
+  - State in the summary which seats had tools, so a clean verdict from a diff-only
+  seat is not read as equal to one from a seat that read the repository.
+
+
+  Evidence pending: Ted is running the same PRs through councils with tools on one
+  side and with tools on both sides (relay-takehome, December 2026). That gives a
+  direct measure of what the diff-only restriction costs; hold the design decision
+  for items 1 and 2 until it is in. Item 3 can be fixed independently.'
+type: task
+component: council-review
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-04T01:34:00-00:00
+references: []
+log_events:
+- time: 2026-12-04T01:34:00-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
