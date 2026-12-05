@@ -4182,6 +4182,73 @@ class Tests(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 self.assertIsNone(self.observe_claude_status_frame(rows, capture_error=error))
 
+    def unrecognized_claude_footer(self):
+        self.actor('claude-hint-duration')
+        pending = self.invoke()
+        self.assertEqual(pending.returncode, 2, pending.stderr)
+        path, state = self.state()
+        self.assertIsNone(state['disposition'])
+        config = self.directory / 'actor-home/.claude'
+        transcript = config / 'projects/fixture' / (FIXTURE_SESSION + '.jsonl')
+        transcript.parent.mkdir(parents=True)
+        snapshot = {'schema_version': 1, 'session_id': FIXTURE_SESSION, 'transcript_path': str(transcript)}
+        (config / 'session-state' / (FIXTURE_SESSION + '.status.json')).write_text(json.dumps(snapshot))
+        reply = {'type': 'assistant', 'sessionId': FIXTURE_SESSION, 'isSidechain': False,
+                 'uuid': str(uuid.uuid4()), 'message': {'role': 'assistant', 'stop_reason': 'end_turn',
+                 'content': [{'type': 'text', 'text': 'RETIRE-DONE-' + state['id']}]}}
+        transcript.write_text(json.dumps(reply) + '\n')
+        return path, transcript, reply
+
+    def test_attested_claude_footer_finishes_same_event_once(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        with transcript.open('a') as stream:
+            for metadata in ({'type': 'last-prompt', 'leafUuid': reply['uuid']}, {'type': 'cost-state'}):
+                stream.write(json.dumps(dict(metadata, sessionId=FIXTURE_SESSION)) + '\n')
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state()[1]['attested_claude_reply'], reply['uuid'])
+        self.assertEqual(self.observed()['pastes'], 1)
+        self.assertEqual(self.observed()['exit_enters'], 1)
+        self.assertEqual(self.state()[1]['status'], 'retired')
+        self.assertEqual(self.invoke('--resume', str(path), '--attest-claude-footer').returncode, 2)
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def test_attested_claude_footer_refuses_same_pane_with_another_session(self):
+        path, _, _ = self.unrecognized_claude_footer()
+        pointer = next((self.directory / 'actor-home/.claude/session-state').glob('current.*'))
+        _, start, boot = pointer.read_text().split()
+        pointer.write_text(f'{OTHER_FIXTURE_SESSION} {start} {boot}\n')
+        result = self.invoke('--retire', '--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('pinned native session changed before offer', result.stderr)
+        self.assertNotIn('exit', self.state()[1])
+        self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
+    def test_attested_claude_footer_rechecks_reply_before_exit(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        before = "            self.verify_exit_pty_hold()\n            if self.state.get('attested_claude_reply'):"
+        after = ("            Path(" + repr(str(transcript)) + ").write_text('{}\\n')\n" + before)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(self.instrument(before, after))}):
+            result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(self.state()[1].get('handoff_receipt'))
+        self.assertNotIn('exit', self.state()[1])
+        self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
+    def test_attested_claude_footer_requires_current_bound_final_reply(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        for change in ({'type': 'user'}, {'sessionId': OTHER_FIXTURE_SESSION}, {'type': 'unknown'},
+                       {'type': 'last-prompt', 'leafUuid': str(uuid.uuid4())}, {'isSidechain': True},
+                       {'message': dict(reply['message'], stop_reason='tool_use')},
+                       {'message': dict(reply['message'], content=[{'type': 'text', 'text': 'stay'}])}):
+            with self.subTest(change=change):
+                transcript.write_text(json.dumps(reply) + '\n' + json.dumps(dict(reply, **change)) + '\n')
+                result = self.invoke('--resume', str(path), '--attest-claude-footer')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn('exit', self.state()[1])
+        self.assertEqual(self.observed()['pastes'], 1)
+        self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
     def test_stuck_ambiguous_claude_hint_transaction_recovers_with_plain_resume(self):
         self.assert_stuck_ambiguous_claude_status_recovers_with_plain_resume('claude-hint-ambiguous')
 

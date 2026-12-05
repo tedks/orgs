@@ -623,6 +623,8 @@ class Retirement:
                 raise Stop('handoff verified; shard differs from offered native session ID')
             self.verify_live_pane()
             self.verify_exit_pty_hold()
+            if self.state.get('attested_claude_reply'):
+                self.require_attested_reply()
         payload_path = self.path.parent / (self.state['id'] + '-' + phase + '.txt')
         payload_path.write_text(payload)
         payload_path.chmod(0o600)
@@ -760,6 +762,66 @@ class Retirement:
         except (Stop, OSError, ValueError, TypeError, IndexError, KeyError):
             return False
 
+    def claude_final_reply(self):
+        """Identify the current, complete reply from the pinned session's statusline path."""
+        sid = self.state.get('native_session_id')
+        binding = self.verify_native_session(sid)
+        directory = Path(binding['status_dir'])
+        # Statusline publishes an atomic snapshot. Do not infer a transcript from cwd.
+        def read_tail(path, limit, *, whole=False):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or (whole and before.st_size > limit):
+                    raise Stop('Claude evidence is not a bounded regular file')
+                start = max(0, before.st_size - limit)
+                stream.seek(start)
+                data = stream.read(limit + 1)
+                after = os.fstat(fd)
+                if len(data) != before.st_size - start or before.st_mtime_ns != after.st_mtime_ns:
+                    raise Stop('Claude evidence changed while reading')
+                return data.split(b'\n', 1)[-1] if start else data
+
+        snapshot = object_record(read_tail(directory / (sid + '.status.json'), 65536, whole=True), 'Claude status snapshot')
+        if snapshot.get('session_id') != sid or snapshot.get('schema_version') != 1:
+            raise Stop('missing matching Claude statusline snapshot')
+        if not isinstance(snapshot.get('transcript_path'), str):
+            raise Stop('missing Claude transcript path')
+        path = Path(snapshot['transcript_path'])
+        roots = {Path(p).parent.parent / 'projects' for p in binding['pointer_paths']}
+        if (not path.is_absolute() or path.name != sid + '.jsonl'
+                or path.resolve() != path or path.parent.parent not in roots):
+            raise Stop('Claude transcript outside pinned project history')
+        tail = read_tail(path, 1024 * 1024)
+        if not tail.endswith(b'\n'):
+            raise Stop('incomplete Claude transcript tail')
+        leaf = None
+        for line in reversed(tail.splitlines()):
+            row = object_record(line, 'Claude transcript record')
+            if row.get('sessionId') != sid:
+                break
+            if row.get('type') == 'cost-state':
+                continue
+            if row.get('type') == 'last-prompt' and leaf is None:
+                leaf = row.get('leafUuid')
+                if not isinstance(leaf, str):
+                    break
+                continue
+            message = row.get('message', {})
+            expected = [{'type': 'text', 'text': 'RETIRE-DONE-' + self.state['id']}]
+            if (row.get('type') == 'assistant' and row.get('isSidechain') is False
+                    and isinstance(message, dict) and message.get('role') == 'assistant'
+                    and message.get('stop_reason') == 'end_turn'
+                    and message.get('content') == expected and (leaf is None or leaf == row.get('uuid'))
+                    and isinstance(row.get('uuid'), str) and str(uuid.UUID(row['uuid'])) == row['uuid']):
+                return row['uuid']
+            break
+        raise Stop('current Claude turn lacks the exact final retirement reply')
+
+    def require_attested_reply(self):
+        if self.state.get('attested_claude_reply') != self.claude_final_reply():
+            raise Stop('attested Claude reply changed')
+
     def claude_response_frame(self):
         try:
             frame = self.screen.read_response_frame(self.args.pane, self.state['socket'])
@@ -843,7 +905,15 @@ class Retirement:
                          and len(status) == len(rule) - 2
                          and self.claude_status_rendered(rows, position, prompt))
         if tail and not (codex_footer or claude_footer or claude_status):
-            return None
+            if not (getattr(self.args, 'attest_claude_footer', False) and agent == 'claude'
+                    and marker[1] == 'DONE' and prompt is not None):
+                return None
+            reply = self.claude_final_reply()
+            again, current_prompt, _ = self.claude_response_frame()
+            if again != rows or current_prompt != prompt or self.claude_final_reply() != reply:
+                raise Stop('Claude response changed between observations')
+            self.state['attested_claude_reply'] = reply
+            self.audit('controller-attested-footer', disposition='DONE', reply_uuid=reply)
         return marker[1]
 
     def claude_status_rendered(self, rows, position, prompt):
@@ -1181,6 +1251,14 @@ class Retirement:
             raise Stop('same retirement event already active')
         if self.args.resume:
             self.load_resume()  # Another controller may have advanced state before this lock.
+        if getattr(self.args, 'attest_claude_footer', False):
+            if (self.state['identity']['process']['agent'] != 'claude'
+                    or self.state.get('offer', {}).get('status') not in ('delivered', 'ambiguous')
+                    or self.state.get('exit') or self.state.get('disposition') == 'DECLINED'
+                    or not self.state.get('pane_anchor') or not self.state.get('native_session_id')):
+                raise Stop('footer attestation requires the original live Claude offer before exit')
+        if self.state.get('attested_claude_reply') and self.args.caller_shard:
+            raise Stop('footer attestation requires the original agent-authored handoff')
         self.event_owned = True
         event = self.state['id']
         self.records = directory / (event + '.publication')
@@ -1253,6 +1331,10 @@ class Retirement:
             self.verify_identity()
             with locked(self.common / 'retirement.lock'):  # Unique session publication.
                 data, content = self.validate_shard(shard)
+                if self.state.get('attested_claude_reply'):
+                    if data['session_id'] != self.state['native_session_id']:
+                        raise Stop('attested reply and agent shard name different sessions')
+                    self.require_attested_reply()
                 if self.state.get('native_marker_witness'):
                     disposition = self.state.get('disposition')
                     if disposition not in ('DONE', 'DECLINED') or not self.codex_final_marker('RETIRE-' + disposition + '-' + event):
@@ -1422,6 +1504,8 @@ def main():
     modes.add_argument('--waiting', action='store_true')
     modes.add_argument('--handoff', nargs=2, metavar=('AGENT', 'MODEL'))
     parser.add_argument('--resume')
+    parser.add_argument('--attest-claude-footer', action='store_true',
+                        help='on an ordinary retirement resume, corroborate an unfamiliar footer with the native final reply')
     parser.add_argument('--attest-single-harness-pane', action='store_true',
                         help='attest one harness invocation in a legacy Claude pane on resume')
     parser.add_argument('--caller-shard', action='store_true')
@@ -1430,6 +1514,9 @@ def main():
     parser.add_argument('--poll', type=float, default=60)
     parser.add_argument('--roles')
     args = parser.parse_args()
+    if args.attest_claude_footer and (not args.resume or args.handoff or args.waiting
+                                     or args.caller_shard or args.retry_deferred):
+        parser.error('--attest-claude-footer requires an ordinary retirement resume without retry or caller substitution')
     if args.attest_single_harness_pane and not args.resume:
         parser.error('--attest-single-harness-pane requires --resume')
     try:
