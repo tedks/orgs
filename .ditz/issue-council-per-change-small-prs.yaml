@@ -1,0 +1,32 @@
+id: council-per-change-small-prs
+title: 'Doctrine: council per change on small PRs; integration PRs only merge reviewed
+  work'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: lanes landed on an integration branch on their own gate and the council
+  saw the work only at integration PRs of 39-102 files: 6, 3 and 4 rounds. After the
+  retro two changes went as their own small PRs to master: 2 short rounds each, about
+  25 minutes from READY to merge.
+
+  Owner: ''Yes, this sounds like a good feature request. let''s make sure it''s recorded.
+  generally we want to have smaller PRs.''
+
+  Wanted: doctrine in sprint/integrate/implement: each work package is a small draft
+  PR to the trunk, councilled per change; an integration branch that a live service
+  follows may exist, but carries only reviewed commits. Also: a fix delta contains
+  the fix and its test and nothing else (a guard added in one fix round was the next
+  round''s finding).'
+type: feature
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:32-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:32-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
