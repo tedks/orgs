@@ -1,0 +1,32 @@
+id: tmux-message-agy-layout-unsupported
+title: 'tmux-message: the agy (Antigravity/Gemini CLI) composer layout is unsupported,
+  so every send is a manual relay'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: tmux-message send to an interactive agy pane defers as an unsupported
+  layout (spawn-agent documents agy task submission as unsupported). A Gemini team-lead
+  lane ran for three hours and every message to it, about 20, was a bounded manual
+  relay: capture the pane, confirm an empty ''>'' composer, tmux set-buffer + paste-buffer
+  once, verify, one Enter. Queued messages show as rows starting with a triangle marker
+  and a footer ''Press up to edit queued messages''; busy state shows a spinner line
+  and ''esc to cancel''.
+
+  Owner: ''yes, gemini probably doesn''t support the tmux-message layout at all. That''s
+  another issue.''
+
+  Wanted: composer/receipt recognition for agy (idle, busy, queued), with captured
+  fixtures; until then the manual relay steps written into the skill for this harness.'
+type: bugfix
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:33-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:33-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
