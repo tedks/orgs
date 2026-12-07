@@ -1,0 +1,34 @@
+id: lane-context-rotation-debug
+title: 'Debug: why lanes ran at 2-3x the context line all day and were never rotated
+  at task boundaries'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: on 2026-12-06 Anthropic sessions on one project averaged 291k context
+  per turn over 7,848 turns (2.3B cached-read tokens); the coordinator averaged 341k
+  and reached 638k before a tripwire-triggered compaction. Lanes compacted only when
+  they asked or the tripwire fired; nothing in the coordinator''s routine rotated
+  a lane at a task boundary. A 10-minute standup cron added about 85 mostly empty
+  coordinator turns at that context size.
+
+  Owner: ''We want the line to be higher, but this is a good debugging issue to file.''
+
+  Questions: what line is right for 1M-context models (see dotfiles issue tripwire-context-line-too-low);
+  why the task-boundary ritual (compact at a checkpoint / fresh worker with a small
+  brief) was not applied by the coordinator; whether doctrine should make the coordinator
+  own lane rotation; whether the tripwire should notify the lane''s coordinator as
+  well as the lane; standup cadence when lanes already report on events (owner: turn
+  the standup off once stable).'
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:33-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:33-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
