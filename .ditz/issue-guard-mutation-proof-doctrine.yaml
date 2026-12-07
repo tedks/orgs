@@ -1,0 +1,31 @@
+id: guard-mutation-proof-doctrine
+title: 'Doctrine: every new guard or test-of-a-guard lands with a mutation proof'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: the main class of council findings was guards that pass vacuously: a glob-based
+  orphan check that could not see inside packages, a purity lint that checked declared
+  names only (and missed an OCaml 5 auto-include of Unix), traversal tests that passed
+  with the guard deleted, a leak check narrowed by a refactor, rig cases that skipped
+  instead of failing. All were caught by reviewers reasoning statically about whether
+  the check could fail, not by any tool.
+
+  Wanted: doctrine (implement/review): no guard, lint or regression test lands without
+  a recorded mutation proof (remove or weaken the guard, show the failure, restore).
+  Tooling idea: a repo-level ''prove failing inputs'' script as the standard home
+  for negative cases (one lane built one for Bazel rules and it scaled to 35 cases),
+  and a council prompt line asking each seat to name the mutation that each new check
+  would catch.'
+type: feature
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:32-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:32-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
