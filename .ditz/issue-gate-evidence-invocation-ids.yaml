@@ -1,0 +1,31 @@
+id: gate-evidence-invocation-ids
+title: 'Doctrine: READY/LANDED reports cite a build invocation id, not a pass count'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: gate evidence was prose in lane reports (''89/89''). Three reports ran
+  ahead of the tree in one night: a claimed test assertion that had never applied,
+  a LANDED report for a push that was rejected, and data said to be in a frame that
+  was not. The coordinator accepted most counts without rerunning.
+
+  Owner: ''We should be moving towards replacing this with harder evidence from the
+  sponge-like process. A lane should say "invocation <invid>" and you can check that.''
+
+  Wanted: (1) doctrine in ROLES/implement/integrate: a READY or LANDED report names
+  the invocation id and the pushed sha; the lander verifies the sha is on the remote
+  and the invocation covers that tree; (2) a checker the coordinator can run on an
+  id (targets, cached vs executed, tree hash). Depends on a build-event sink on the
+  hosts (dotfiles issue bazel-build-event-sink-and-shared-cache).'
+type: feature
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:32-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:32-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
