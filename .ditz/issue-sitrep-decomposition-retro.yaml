@@ -1,0 +1,31 @@
+id: sitrep-decomposition-retro
+title: 'Retro: no decomposition before fan-out on sitrep (13 of 30 PRs superseded);
+  would crystal or the standups have caught it?'
+desc: 'Source: sitrep retro 2026-12-07 (first 14.5 h of a multi-lane build: 30 PRs,
+  13 superseded; 13+ council rounds). Owner rulings quoted where given.
+
+  Observed: a co-CTO brainstorm and parallel prototypes produced 13 PRs that were
+  closed as superseded; lib/ grew to 33 modules with global state and needed a cleanup
+  train the same night; the replay harness and layer lint arrived after the code they
+  protect. The decompose skill (tracer bullet, work packages, necessity challenge)
+  was not run; crystal was not run; the standup asked ''what would you cut'' and ''what
+  overlaps'' every 10 minutes.
+
+  Owner: ''This is a good thing to more deeply retro. would crystal have helped with
+  this? did we notice this was happening in standups and maneuver?''
+
+  A deeper retro from the project''s progress log and PR history is in progress (local
+  report); fold its findings into decompose/crystal/standup here.'
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-07T15:24:33-00:00
+references: []
+log_events:
+- time: 2026-12-07T15:24:33-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
