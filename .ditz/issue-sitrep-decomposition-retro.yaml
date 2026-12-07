@@ -29,3 +29,26 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-12-07T15:32:50-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Retro done (local report). Findings: (1) crystal would not have helped:
+    only 6 incidents were its kind and merge trains caught the real ones within ~20
+    minutes; no test referred to any of the 12 contracts, so its boundary-test half
+    had nothing to run; lost gate runs and push holds were a landing-queue problem
+    (integrate''s lock). (2) Standups did not notice or manoeuvre: of 74 standup entries,
+    7 led to an action, all liveness or delivery; none produced a cut or redirect.
+    (3) The first retro overstated waste: of 13 closed PRs, 9 heads are ancestors
+    of master and the rest landed in another form; they were closed because review
+    moved from per-lane PRs to one integration PR. (4) A decomposition existed in
+    the spec (14 entities, 12 contracts, a tracer milestone) and was dropped when
+    a prototype was promoted to head; a core/adapters restructure was approved in
+    principle within the first two hours, had its condition met mid-afternoon, and
+    started ten hours later while the library grew from 2.9k to 12.9k lines. Proposed
+    changes: (a) a promoted prototype triggers a re-cut before the next dispatch (owned
+    paths, shared-file owners, one boundary test per package, suspended contracts
+    named) in sprint/decompose/ROLES; (b) a `deferral` ledger event with its condition,
+    surfaced by standup observe when the condition holds or its owner is unavailable
+    for 30 minutes; (c) the standup digest adds files touched by 3+ lanes, per-library
+    line and mutable-global counts, and unreviewed integration diff size, with thresholds
+    that convene a standup.'
