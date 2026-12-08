@@ -262,17 +262,39 @@ class AgySenderTests(unittest.TestCase):
         self.assertEqual(deliver(terminal, expect_agy=True)['receipt'], 'submitted')
         self.assertEqual(terminal.actions, ['paste', 'Enter'])
 
-        resized = AgyTerminal()
-        original = resized.frame
-        def change_width():
-            frame = original()
-            if resized.enters:
-                frame.width -= 1
-            return frame
-        resized.frame = change_width
-        with self.assertRaisesRegex(m.DeliveryError, 'pane-width-changed'):
-            deliver(resized, expect_agy=True)
-        self.assertEqual(resized.actions, ['paste', 'Enter'])
+        for dimension in ('width', 'height'):
+            resized = AgyTerminal()
+            original = resized.frame
+
+            def change_geometry():
+                frame = original()
+                if resized.enters:
+                    setattr(frame, dimension, getattr(frame, dimension) - 1)
+                return frame
+
+            resized.frame = change_geometry
+            with self.assertRaisesRegex(m.DeliveryError, 'pane-geometry-changed'):
+                deliver(resized, expect_agy=True)
+            self.assertEqual(resized.actions, ['paste', 'Enter'])
+
+    def test_interior_blank_line_defers_before_input(self):
+        terminal = AgyTerminal(payload="line one\n\nline two")
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-task'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_matching_queue_appears_after_paste(self):
+        terminal = AgyTerminal(queued=True)
+        original = terminal.paste
+
+        def race_queue(path):
+            original(path)
+            terminal.submitted = terminal.payload
+
+        terminal.paste = race_queue
+        with self.assertRaisesRegex(m.DeliveryError, 'matching-agy-task-already-queued') as failure:
+            deliver(terminal, expect_agy=True)
+        self.assertEqual((failure.exception.code, terminal.actions), (3, ['paste']))
 
     def test_repaint_copy_in_scrollback_cannot_confirm_a_repeat(self):
         terminal = AgyTerminal()

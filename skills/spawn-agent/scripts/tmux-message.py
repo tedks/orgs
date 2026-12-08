@@ -114,7 +114,7 @@ DIAGNOSTIC_REASONS = frozenset({
     "input-changed-after-paste", "input-changed-before-enter", "modal-after-paste",
     "modal", "human-typing", "existing-input", "unsupported-layout",
     "compact-requires-codex", "compact-refused", "conflicting-command-evidence",
-    "pane-width-changed",
+    "pane-width-changed", "pane-geometry-changed",
     "unstable-composer", "input-changed-before-paste", "image-placeholder",
     "receiver-changed", "unresolved-paste", "attempt-state-unavailable",
 })
@@ -1093,7 +1093,7 @@ class Sender:
                        self.codex_fallback_footer)
         if self.agy:
             if self.agy_geometry and frame.width and (frame.width, frame.height) != self.agy_geometry:
-                raise DeliveryError("pane-width-changed", 3 if self.pasted else 2)
+                raise DeliveryError("pane-geometry-changed", 3 if self.pasted else 2)
             inp = agy_composer(frame, self.agy_footer) if frame.command == "agy" else Input("unknown")
         if self.diagnostic is not None:
             self.diagnostic.observe(frame, inp, self.diagnostic_phase)
@@ -1299,7 +1299,7 @@ class Sender:
             self.tmux.expected_foreground = "agy"
             if (self.typed or self.payload.lstrip().startswith(("/", "!"))
                     or any(c != "\n" and not c.isprintable() for c in self.agy_text)
-                    or self.agy_text != self.agy_text.strip("\n")
+                    or any(not line for line in self.agy_text.split("\n"))
                     or self.agy_text.split("\n", 1)[0].startswith(" ")
                     or any(styles.cell_width(line) >= initial.width - 2 for line in self.payload.splitlines())
                     or any(line.rstrip() != line for line in self.payload.splitlines())):
