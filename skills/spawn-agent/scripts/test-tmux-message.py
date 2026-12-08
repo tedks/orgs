@@ -296,6 +296,21 @@ class AgySenderTests(unittest.TestCase):
             deliver(terminal, expect_agy=True)
         self.assertEqual((failure.exception.code, terminal.actions), (3, ['paste']))
 
+    def test_archived_repeat_defers_before_input(self):
+        terminal = AgyTerminal()
+        original = terminal.frame
+        previous = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+
+        def archived():
+            frame = original()
+            frame.history = previous + frame.raw
+            return frame
+
+        terminal.frame = archived
+        with self.assertRaisesRegex(m.DeliveryError, 'agy-repeat-not-visible'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
     def test_repaint_copy_in_scrollback_cannot_confirm_a_repeat(self):
         terminal = AgyTerminal()
         terminal.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"

@@ -1330,8 +1330,14 @@ class Sender:
         resume_before = resume_records(before) if literal else Counter()
         compact_before = styles.strip_ansi(before.history or before.raw).count("• Context compacted")
         baseline = records(before, check, archived_codex_status=self.codex_fallback_footer)
-        if self.agy and baseline[("queued", self.agy_text)]:
-            raise DeliveryError("matching-agy-task-already-queued")
+        if self.agy:
+            if baseline[("queued", self.agy_text)]:
+                raise DeliveryError("matching-agy-task-already-queued")
+            # A repeat needs its earlier submissions alongside the new row.
+            # Already archived copies make that comparison impossible.
+            submitted = ("submitted", self.agy_text)
+            if baseline[submitted] > agy_records(before, check, visible_only=True)[submitted]:
+                raise DeliveryError("agy-repeat-not-visible")
         if literal:
             self.pasted = True  # A failed input command can still change the composer.
             self.diagnostic_phase = "post_paste"
