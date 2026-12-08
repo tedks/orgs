@@ -227,6 +227,43 @@ class Metered(unittest.TestCase):
         self.assertEqual(self.sid.read_text().strip(), sid)
         self.assertEqual(self.counts(), ["init", "dispatch"])
 
+    def test_formal_warm_resume_validates_workspace_and_home(self):
+        changes = (
+            ("missing-workspace", "workspace", "remove"),
+            ("missing-git", "workspace/.git", "remove"),
+            ("missing-refs", "workspace/.git/refs", "remove"),
+            ("missing-objects", "workspace/.git/objects", "remove"),
+            ("altered-head", "workspace/.git/HEAD", "alter"),
+            ("linked-head", "workspace/.git/HEAD", "link"),
+            ("linked-agents", "workspace/.agents/agents", "link"),
+            ("extra-workspace-rule", "workspace/AGENTS.md", "add"),
+            ("extra-home-skill", ".gemini/config/skills/fixture/SKILL.md", "add"),
+            ("extra-native-settings", ".gemini/antigravity-cli/settings.json", "add"),
+            ("extra-xdg-config", "config/extra", "add"),
+        )
+        for name, relative, operation in changes:
+            with self.subTest(name=name):
+                self.env["XDG_STATE_HOME"] = str(self.home/name)
+                self.assertEqual(self.call("ok", operator=False).returncode, 0)
+                sid = self.sid.read_text().strip()
+                profiled_workspace = (self.home/"formal-workdirs").read_text().splitlines()[-1]
+                target = Path(profiled_workspace).parent/relative
+                if operation in {"remove", "link"}:
+                    displaced = target.rename(self.home/("displaced-" + name))
+                    if operation == "link":
+                        target.symlink_to(displaced)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("injected reviewer context")
+                prior = self.counts()
+                result = self.call("ok", "-r", sid, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(self.sid.read_text().strip(), sid)
+                self.assertEqual(self.counts(), prior)
+                if operation == "remove":
+                    self.assertFalse(target.exists())
+
     def test_quota_refusals(self):
         for scenario in ("unknown","expired","oversize"):
             self.assertNotEqual(self.call(scenario,mode="quota").returncode,0)

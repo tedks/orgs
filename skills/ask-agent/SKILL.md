@@ -50,7 +50,7 @@ and choose a route **before** sending the prompt:
 agent-query.sh agy --agy-operator --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
 ```
 
-Put all options before a positional prompt. Both modes require an explicit supported Gemini model and use a new neutral working directory. Supply reviewer rules and skills through the trusted host profile. The launcher sends one JSON user message over stdin. It accepts only a complete, strictly permissioned native text result for the selected model and conversation.
+Put all options before a positional prompt. Metered operator calls require an explicit supported Gemini model and use a new neutral working directory. They discover rules and skills through the trusted operator profile. The launcher sends one JSON user message over stdin. It accepts only a complete, strictly permissioned native text result for the selected model and conversation.
 
 - `key` selects the Gemini API. The operator supplies `GEMINI_API_KEY` in the process environment. The adapter uses agy's session-only provider setting and standard service endpoint.
 - `quota` first reads `agy usage --json` with the key removed. An active Gemini bucket at zero with a future reset selects the key. Available Gemini quota selects the subscription. Unknown quota stops before model dispatch. Changing routes after a failed or ambiguous submission could spend twice.
@@ -85,7 +85,10 @@ usage without the prompt or key. An exhausted quota can select the isolated
 key route. `--agy-route subscription` and a quota result selecting
 subscription leave the seat EMPTY until isolated native subscription
 authentication is qualified. Keep the formal state directory dedicated to the
-launcher.
+launcher. It verifies the generated workspace and known profile layout before
+starting a call. A warm resume refuses a missing or altered workspace. The
+private runtime cache and conversation store are owned by the qualified native
+binary and must remain under that profile's control.
 
 ## Instructions
 

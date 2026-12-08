@@ -21,6 +21,7 @@ MODEL = re.compile(r"gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)
 SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
+REVIEW_HEAD = b"ref: refs/heads/review\n"
 
 
 class Refused(Exception):
@@ -224,6 +225,8 @@ def run(policy, model, resume, sid_tmp, sid_file, reviewer):
     if (policy not in ({"key", "quota", "subscription"} if reviewer else {"key", "quota"})
             or reviewer not in {"", "1"}):
         raise Refused("unknown metering policy")
+    if reviewer:
+        os.umask(0o077)
     path = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"ask-agent-agy"
     with private_dir(path) as root:
         sessions = open_child(root, "sessions")
@@ -243,17 +246,79 @@ def reviewer_agent():
             b"inheritScopes: none\n---\n" + rule)
 
 
-def prepare_reviewer(profile, agent):
+def reviewer_directory(path, allowed, *, exact=False):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Refused("unsafe formal reviewer directory")
+    entries = {child.name for child in path.iterdir()}
+    if not entries <= allowed or (exact and entries != allowed):
+        raise Refused("unexpected formal reviewer directory contents")
+    return entries
+
+
+def reviewer_file(path, expected, *, structured=False):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise Refused("unsafe formal reviewer file")
+        limit = 4096 if structured else len(expected)
+        data = f.read(limit + 1)
+        if len(data) > limit or (json.loads(data) if structured else data) != expected:
+            raise Refused("formal reviewer profile changed")
+
+
+def validate_reviewer_home(profile):
+    entries = reviewer_directory(profile, {"workspace", ".gemini", "config", "data", "state", "cache"})
+    for shelf in entries & {"config", "data", "state", "cache"}:
+        reviewer_directory(profile/shelf, set())
+    if ".gemini" not in entries:
+        return
+    gemini = profile/".gemini"
+    entries = reviewer_directory(gemini, {"antigravity-cli", "config"})
+    if "antigravity-cli" in entries:
+        # These native paths carry runtime data, not user customization inputs.
+        cli = gemini/"antigravity-cli"
+        for name in reviewer_directory(cli, {
+            "brain", "builtin", "cache", "cli.log", "conversation_summaries.db",
+            "conversation_summaries.db-shm", "conversation_summaries.db-wal",
+            "conversations", "crashes", "implicit", "installation_id", "jetbox_summaries.pb",
+            "jetbox_summaries_proto.pb", "jetski_state.pbtxt", "log", "presence",
+        }):
+            info = (cli/name).lstat()
+            if name == "cli.log" and stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid():
+                if re.fullmatch(r"log/cli-[0-9]{8}_[0-9]{6}\.log", os.readlink(cli/name)):
+                    continue
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or info.st_uid != os.getuid():
+                raise Refused("unsafe formal reviewer runtime state")
+    if "config" in entries:
+        config = gemini/"config"
+        files = reviewer_directory(config, {".migrated", "config.json", "mcp_config.json", "projects"})
+        for name in files & {".migrated", "mcp_config.json"}:
+            reviewer_file(config/name, b"")
+        if "config.json" in files:
+            reviewer_file(config/"config.json", {"plugins": {"swarm": {"enabled": True}}}, structured=True)
+        if "projects" in files:
+            projects = config/"projects"
+            if reviewer_directory(projects, {"default-cli-project.json"}):
+                reviewer_file(projects/"default-cli-project.json",
+                              {"id": "default-cli-project", "name": "CLI Project", "projectResources": {}},
+                              structured=True)
+
+
+def prepare_reviewer(profile, agent, resume):
     workspace = profile/"workspace"
     with private_dir(profile) as directory:
         fcntl.flock(directory, fcntl.LOCK_EX)
         if not workspace.exists() and not workspace.is_symlink():
-            # Native resume can rediscover ancestor context if its saved workspace
-            # disappeared. Keep this workspace alongside the native session store.
+            # A missing workspace may leave a stored native conversation pointing
+            # at another discovery root. Only initialize an unused profile.
+            if resume or any(profile.iterdir()):
+                raise Refused("formal reviewer workspace is missing")
             with tempfile.TemporaryDirectory(prefix=".workspace-", dir=profile) as staging:
                 git = Path(staging)/".git"
                 git.mkdir()
-                (git/"HEAD").write_text("ref: refs/heads/review\n", encoding="utf-8")
+                (git/"HEAD").write_bytes(REVIEW_HEAD)
                 (git/"refs").mkdir()
                 (git/"objects").mkdir()
                 profiles = Path(staging)/".agents/agents"
@@ -264,8 +329,17 @@ def prepare_reviewer(profile, agent):
         info = workspace.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Refused("private native reviewer workspace required")
-        if (workspace/".agents/agents/formal-diff-review.md").read_bytes() != agent:
-            raise Refused("formal reviewer profile changed")
+        validate_reviewer_home(profile)
+        reviewer_directory(workspace, {".git", ".agents"}, exact=True)
+        git = workspace/".git"
+        reviewer_directory(git, {"HEAD", "refs", "objects"}, exact=True)
+        reviewer_file(git/"HEAD", REVIEW_HEAD)
+        reviewer_directory(git/"refs", set(), exact=True)
+        reviewer_directory(git/"objects", set(), exact=True)
+        agents = workspace/".agents"
+        reviewer_directory(agents, {"agents"}, exact=True)
+        reviewer_directory(agents/"agents", {"formal-diff-review.md"}, exact=True)
+        reviewer_file(agents/"agents/formal-diff-review.md", agent)
     return workspace
 
 
@@ -302,7 +376,7 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             digest = hashlib.sha256(agent_spec).hexdigest()
             receipt["profile_sha256"] = digest
             profile = path/REVIEW_PROFILE/digest
-            workspace = prepare_reviewer(profile, agent_spec)
+            workspace = prepare_reviewer(profile, agent_spec, resume)
             env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
                        XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),
                        XDG_CACHE_HOME=str(profile/"cache"))
