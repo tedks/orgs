@@ -479,7 +479,7 @@ if [[ -n "$agy_route" ]]; then
     arm_signal_forwarding
     python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" "$session_id_file" < "$prompt_file" &
     wait_forwarding_signals "$!"
-    if (( status != 0 )) && [[ -n "$sid_tmp" ]]; then
+    if (( status != 0 )) && [[ -n "$sid_tmp" && ( -s "$sid_tmp" || ! -e "$sid_tmp" ) ]]; then
         # The adapter may have renamed its scratch before a late output failure.
         if [[ ! -f "$sid_tmp" ]]; then
             sid_tmp="$(mktemp "$session_id_dir/.ask-agent-sid.XXXXXX")" || exit 5

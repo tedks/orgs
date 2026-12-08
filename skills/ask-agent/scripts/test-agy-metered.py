@@ -201,11 +201,13 @@ class Metered(unittest.TestCase):
         self.assertEqual(self.receipts()[0]["usage"]["total_tokens"], 10)
 
     def test_preconditions(self):
+        self.sid.write_text("prior\n")
         self.assertNotEqual(self.call("ok","-d",str(self.home)).returncode,0)
         self.assertNotEqual(self.call("ok","-r",str(uuid.uuid4())).returncode,0)
         del self.env["GEMINI_API_KEY"]
         self.assertNotEqual(self.call("ok").returncode,0)
         self.assertEqual(self.counts(),[])
+        self.assertEqual(self.sid.read_text(), "prior\n")
 
 
 if __name__ == "__main__":

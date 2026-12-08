@@ -285,7 +285,10 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
                 reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
                 args += ["--conversation", resume]
             message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
-            with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            if sid_tmp:
+                # Let the caller distinguish preflight refusal from failure after native startup.
+                Path(sid_tmp).write_text("starting\n")
+            with subprocess.Popen(args, cwd=cwd, env=env, bufsize=0, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as child:
                 try:
                     # The CLI announces the selected model and conversation before reading stdin.
@@ -319,7 +322,8 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
                 receipt.update(status="session-output-failed", exit=5)
                 save(root, record, receipt)
                 print("ask-agent: could not write session id", file=sys.stderr)
-                sys.stdout.write(reply)
+                sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
+                sys.stdout.flush()
                 return 5
         print("ask-agent: session id: " + sid, file=sys.stderr)
         sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
