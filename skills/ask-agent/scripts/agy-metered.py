@@ -1,5 +1,6 @@
 """One native agy invocation in a neutral workspace, with private call accounting."""
 import datetime as dt
+import fcntl
 import json
 import math
 import os
@@ -25,6 +26,17 @@ class Refused(Exception):
 
 
 def private_dir(path):
+    if not path.is_absolute():
+        raise Refused("absolute state path required")
+    # Reject redirected/shared ancestry. A private child of a sticky temp root is safe.
+    enclosed = False
+    for parent in reversed(path.parents[:-1]):
+        if parent.exists() or parent.is_symlink():
+            info = parent.lstat()
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or
+                    (not enclosed and info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX))):
+                raise Refused("unsafe state directory ancestry")
+            enclosed |= info.st_uid == os.getuid() and not (info.st_mode & 0o077)
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -42,6 +54,35 @@ def save(path, value):
             os.replace(f.name, path)
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+
+def load_binding(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Refused("unsafe session binding")
+        return json.load(f)
+
+
+def reserve_session(sessions, sid, resume, binding):
+    # Serialize the short claim, then leave a durable hold during the native call.
+    fd = os.open(sessions, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        path = sessions/sid
+        if resume:
+            previous = load_binding(path)
+            if any(previous.get(k) != v for k, v in binding.items()) or "turns" not in previous:
+                raise Refused("resume requires an idle verified route and model")
+        else:
+            if path.exists() or path.is_symlink():
+                raise Refused("fresh conversation already bound")
+            previous = {"turns": 0, "last_step": -1, "usage": dict.fromkeys(COUNTERS, 0)}
+        save(path, {"pending": True})
+        return previous
+    finally:
+        os.close(fd)
 
 
 def quota_route(blob, now):
@@ -79,7 +120,7 @@ def usage_of(value):
     return {k: value[k] for k in COUNTERS}
 
 
-def check_init(init, model, resume):
+def check_init(init, model, resume, agent):
     if init["event"] != "init":
         raise Refused("missing native identity")
     sid = init["conversation_id"]
@@ -87,22 +128,35 @@ def check_init(init, model, resume):
         raise Refused("conversation mismatch")
     if init["init"]["model"] != model or init["init"]["permission_mode"] != "strict":
         raise Refused("native seat mismatch")
+    if init["init"].get("agent") != agent:
+        raise Refused("unexpected native agent profile")
     return sid
 
 
-def read_turn(data, sid, resume, receipt):
+def read_turn(data, sid, previous, receipt):
     events = [json.loads(line) for line in data.splitlines() if line.strip()]
     if not events or events[-1]["event"] != "result":
         raise Refused("incomplete native stream")
     steps = {}
+    user_index = None
+    last_step = previous["last_step"]
     for event in events[:-1]:
         if event["event"] != "step_update":
             raise Refused("unexpected stream event")
         step = event["step_update"]
         if step["conversation_id"] != sid or step["step_type"] not in {"user_input", "agent_response", "system_message"}:
             raise Refused("unexpected tool activity or conversation")
+        index = step["step_index"]
+        if type(index) is not int or index <= previous["last_step"]:
+            raise Refused("stale step")
+        last_step = max(last_step, index)
+        if step["step_type"] == "user_input" and step["state"] == "DONE":
+            if user_index is not None:
+                raise Refused("multiple user turns")
+            user_index = index
         if step["state"] == "DONE" and step["step_type"] == "agent_response":
-            index = step["step_index"]
+            if user_index is None or index <= user_index:
+                raise Refused("response outside the submitted turn")
             counts = usage_of(step.get("usage"))
             if type(index) is not int or index in steps or counts is None:
                 raise Refused("ambiguous per-call usage")
@@ -110,19 +164,22 @@ def read_turn(data, sid, resume, receipt):
     result = events[-1]["result"]
     if result["conversation_id"] != sid:
         raise Refused("result identity mismatch")
+    aggregate = usage_of(result.get("usage"))
+    if result.get("num_turns") != previous["turns"] + 1:
+        raise Refused("unexpected conversation turn count")
     if steps:
         counts = {k: sum(s[k] for s in steps.values()) for k in COUNTERS}
-        if not resume and counts != usage_of(result.get("usage")):
+        if aggregate != {k: previous["usage"][k] + counts[k] for k in COUNTERS}:
             raise Refused("inconsistent per-call usage")
         if counts["total_tokens"] > 0:
             receipt["usage"] = counts
     if (result["status"] != "SUCCESS" or receipt["usage"] is None or
             not isinstance(result["response"], str) or not result["response"].strip()):
         raise Refused("unsuccessful or unmetered native result")
-    return sid, result["response"]
+    return result["response"], {"turns": result["num_turns"], "last_step": last_step, "usage": aggregate}
 
 
-def run(policy, model, resume, sid_tmp):
+def run(policy, model, resume, sid_tmp, sid_file):
     if not MODEL.fullmatch(model) or (resume and not SID.fullmatch(resume)):
         raise Refused("explicit Gemini model and valid conversation identity required")
     if policy not in {"key", "quota"}:
@@ -159,7 +216,8 @@ def run(policy, model, resume, sid_tmp):
             binding = {"route": route, "model": model}
             if resume:
                 bound = sessions/resume
-                if not bound.is_file() or json.loads(bound.read_bytes()) != binding:
+                prior = load_binding(bound)
+                if any(prior.get(k) != v for k, v in binding.items()):
                     raise Refused("resume must match a verified route and model")
             if route == "key":
                 if not os.environ.get("GEMINI_API_KEY"):
@@ -167,7 +225,14 @@ def run(policy, model, resume, sid_tmp):
                 env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
             settings = dict(modelProvider="gemini" if route == "key" else "", toolPermission="strict",
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
-            args = [binary, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
+            agent = "prompt-review"
+            profiles = Path(cwd)/".agents/agents"
+            profiles.mkdir(parents=True)
+            (profiles/(agent + ".md")).write_text(
+                "---\nname: prompt-review\ndescription: Review supplied text.\nmainAgent: true\n"
+                "subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
+                "---\nUse the supplied text only. Return your answer directly.\n")
+            args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
                 args += ["--conversation", resume]
@@ -182,7 +247,8 @@ def run(policy, model, resume, sid_tmp):
                         init = json.loads(child.stdout.readline(128 * 1024))
                     finally:
                         signal.alarm(0)
-                    sid = check_init(init, model, resume)
+                    sid = check_init(init, model, resume, agent)
+                    previous = reserve_session(sessions, sid, resume, binding)
                     receipt["status"] = "submitted-outcome-unknown"
                     save(record, receipt)
                     data, _ = child.communicate(message.encode(), timeout=900)
@@ -190,14 +256,23 @@ def run(policy, model, resume, sid_tmp):
                     if child.poll() is None:
                         child.kill()
                     receipt["cli_exit"] = child.wait()
-            sid, reply = read_turn(data, sid, resume, receipt)
+            reply, cursor = read_turn(data, sid, previous, receipt)
             if receipt["cli_exit"]:
                 raise Refused("native process failed")
             if env.get("GEMINI_API_KEY") and env["GEMINI_API_KEY"] in reply:
                 raise Refused("credential-shaped reply withheld")
-            save(sessions/sid, binding)
+            save(sessions/sid, binding | cursor)
             if sid_tmp:
-                Path(sid_tmp).write_text(sid + "\n")
+                try:
+                    Path(sid_tmp).write_text(sid + "\n")
+                    os.replace(sid_tmp, sid_file)
+                except OSError:
+                    receipt.update(status="session-output-failed", exit=5)
+                    save(record, receipt)
+                    print("ask-agent: could not write session id", file=sys.stderr)
+                    sys.stdout.write(reply)
+                    return 5
+                print("ask-agent: session id: " + sid, file=sys.stderr)
             receipt.update(status="complete", exit=0)
             save(record, receipt)
             sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
@@ -215,7 +290,7 @@ if __name__ == "__main__":
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGALRM):
         signal.signal(sig, interrupted)
     try:
-        run(*sys.argv[1:])
+        sys.exit(run(*sys.argv[1:]))
     except Refused as exc:
         sys.exit("ask-agent: " + str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):

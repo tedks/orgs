@@ -477,15 +477,10 @@ if [[ -n "$agy_route" ]]; then
     [[ -z "$dir" ]] || { warn "Error: metered agy does not accept --dir"; exit 1; }
     helper="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agy-metered.py"
     arm_signal_forwarding
-    python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" < "$prompt_file" &
+    python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" "$session_id_file" < "$prompt_file" &
     wait_forwarding_signals "$!"
-    if [[ -n "$sid_tmp" ]]; then
-        if (( status == 0 )); then
-            record_session_id "$(cat -- "$sid_tmp")"
-        else
-            record_session_id ""
-        fi
-        [[ -z "$sid_record_failed" || "$status" != 0 ]] || status=5
+    if (( status != 0 )) && [[ -f "$sid_tmp" ]]; then
+        record_session_id ""
     fi
     exit "$status"
 fi
