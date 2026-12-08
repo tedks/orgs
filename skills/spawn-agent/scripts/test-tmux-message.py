@@ -236,21 +236,54 @@ class AgySenderTests(unittest.TestCase):
     def test_existing_queue_can_move_to_history_during_send(self):
         terminal = AgyTerminal(queued=True)
         terminal.submitted = terminal.payload
-        press = terminal.keys
-
-        def drain_existing_queue(*keys):
-            press(*keys)
-            terminal.queued = False
-
-        terminal.keys = drain_existing_queue
-        with self.assertRaisesRegex(m.DeliveryError, 'receipt-timeout'):
+        with self.assertRaisesRegex(m.DeliveryError, 'matching-agy-task-already-queued'):
             deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_unsupported_unicode_separator_defers_before_paste(self):
+        terminal = AgyTerminal(payload='One\u2028Two')
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-task'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_multiline_deferred_reset_matches_whole_record(self):
+        terminal = AgyTerminal()
+        terminal.old = ("\x1b[90m" + "─"*60 + "\x1b[39m\n"
+                        "\x1b[1m\x1b[34m> first line\n  next line\n\n\x1b[0m  reply\n")
+        frame = terminal.frame()
+        receipts = m.agy_records(frame, m.agy_composer(frame))
+        self.assertEqual(receipts, {('submitted', 'first line\nnext line'): 1})
+
+    def test_duplicate_requires_additional_receipt_at_original_geometry(self):
+        terminal = AgyTerminal()
+        terminal.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        self.assertEqual(deliver(terminal, expect_agy=True)['receipt'], 'submitted')
         self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
+        resized = AgyTerminal()
+        original = resized.frame
+        def change_width():
+            frame = original()
+            if resized.enters:
+                frame.width -= 1
+            return frame
+        resized.frame = change_width
+        with self.assertRaisesRegex(m.DeliveryError, 'pane-width-changed'):
+            deliver(resized, expect_agy=True)
+        self.assertEqual(resized.actions, ['paste', 'Enter'])
+
+    def test_busy_multiline_defers_before_paste(self):
+        terminal = AgyTerminal(payload='Two\nrows', queued=True)
+        terminal.submitted = 'other'
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-multiline-queue'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
 
     def test_missing_or_stale_receipt_never_retries_enter(self):
         hidden = AgyTerminal()
         hidden.receipt_visible = False
         stale = AgyTerminal()
+        stale.receipt_visible = False
         stale.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
         for terminal in (AgyTerminal(dropped=1), hidden, stale):
             with self.assertRaises(m.DeliveryError) as raised:

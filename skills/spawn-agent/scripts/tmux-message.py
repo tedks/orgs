@@ -99,6 +99,8 @@ class Input:
     end: int = 0
     cursor: tuple = (0, 0)
     harness: str = ""
+    agy_model: str = ""
+    agy_hint: str = ""
 
     def fingerprint(self):
         # Relative cursor: output scrolling above the input is not human typing.
@@ -466,7 +468,7 @@ def agy_composer(frame, expected_footer=None):
     text = "\n".join([first[1] or ""] + [row[2:] for row in raw[start+1:end]])
     if not text and not hint:
         return Input("unknown")
-    return Input("text" if text else "empty", text, start, end, (frame.x, frame.y-start), "agy")
+    return Input("text" if text else "empty", text, start, end, (frame.x, frame.y-start), "agy", model, hint)
 
 
 def agy_records(frame, inp):
@@ -495,10 +497,15 @@ def agy_records(frame, inp):
             # tmux may carry bold blue across a blank separator and emit the
             # reset on the following row. Require that boundary explicitly.
             opened = AGY_OPEN_USER.fullmatch(rows[i])
-            if (opened and i+2 < top and rows[i+1] == ""
-                    and rows[i+2].startswith("\x1b[0m")):
-                records[("submitted", opened[1])] += 1
-    if styles.strip_ansi(visible[inp.end+1]).lstrip().startswith("Press up to edit queued messages"):
+            if opened:
+                parts = [opened[1]]
+                j = i + 1
+                while j < top and rows[j].startswith("  ") and "\x1b" not in rows[j]:
+                    parts.append(rows[j][2:])
+                    j += 1
+                if j+1 < top and rows[j] == "" and rows[j+1].startswith("\x1b[0m"):
+                    records[("submitted", "\n".join(parts))] += 1
+    if inp.agy_hint == "Press up to edit queued messages":
         for row in reversed(rows[:top]):
             queued = AGY_QUEUE.fullmatch(row)
             if not queued:
@@ -1068,6 +1075,7 @@ class Sender:
         self.agy = getattr(options, "expect_agy", False)
         self.agy_text = payload.removesuffix("\n")
         self.agy_footer = getattr(options, "agy_footer", None)
+        self.agy_geometry = None
         if self.typed and getattr(options, "literal_exit", False):
             raise DeliveryError("conflicting-input-modes")
         if self.typed and (len(payload.encode("utf-8")) > 200 or payload != payload.rstrip() or payload.endswith(";")):
@@ -1088,6 +1096,8 @@ class Sender:
                        self.payload if self.pasted and self.codex_fallback_footer else None,
                        self.codex_fallback_footer)
         if self.agy:
+            if self.agy_geometry and frame.width and (frame.width, frame.height) != self.agy_geometry:
+                raise DeliveryError("pane-width-changed", 3 if self.pasted else 2)
             inp = agy_composer(frame, self.agy_footer) if frame.command == "agy" else Input("unknown")
         if self.diagnostic is not None:
             self.diagnostic.observe(frame, inp, self.diagnostic_phase)
@@ -1288,9 +1298,11 @@ class Sender:
         initial, inp = self.ready()
         if inp.harness == "agy":
             self.agy = True
-            self.agy_footer = styles.strip_ansi(initial.raw.splitlines()[inp.end+1].rpartition("\x1b[2m")[2]).strip()
+            self.agy_footer = inp.agy_model
+            self.agy_geometry = (initial.width, initial.height)
             self.tmux.expected_foreground = "agy"
             if (self.typed or self.payload.lstrip().startswith(("/", "!"))
+                    or any(c != "\n" and not c.isprintable() for c in self.agy_text)
                     or self.agy_text != self.agy_text.strip("\n")
                     or self.agy_text.split("\n", 1)[0].startswith(" ")
                     or any(styles.cell_width(line) >= initial.width - 2 for line in self.payload.splitlines())
@@ -1306,6 +1318,8 @@ class Sender:
         if (check.fingerprint() != inp.fingerprint()
                 or (check.kind == "empty" and not empty_composer(before, check))):
             raise DeliveryError("input-changed-before-paste")
+        if self.agy and "\n" in self.agy_text and check.agy_hint != "? for shortcuts":
+            raise DeliveryError("unsupported-agy-multiline-queue")
         if check.harness == "codex":
             rows = styles.strip_ansi(before.raw).splitlines()
             if check.end < len(rows) and not FOOTER.match(rows[check.end]):
@@ -1320,6 +1334,8 @@ class Sender:
         resume_before = resume_records(before) if literal else Counter()
         compact_before = styles.strip_ansi(before.history or before.raw).count("• Context compacted")
         baseline = records(before, check, archived_codex_status=self.codex_fallback_footer)
+        if self.agy and baseline[("queued", self.agy_text)]:
+            raise DeliveryError("matching-agy-task-already-queued")
         if literal:
             self.pasted = True  # A failed input command can still change the composer.
             self.diagnostic_phase = "post_paste"
@@ -1368,11 +1384,15 @@ class Sender:
                 return {"status": "delivered", "receipt": "command", "enters": self.enters}
             # A collapsed receipt is usable only if the same marker was seen
             # in this attempt's input. Existing marker history is in baseline.
-            # A pre-existing agy queue item can become a submitted row while
-            # this send is in flight. Either earlier role makes attribution unsafe.
-            old_agy_task = self.agy and any(baseline[(role, self.agy_text)] for role in ("queued", "submitted"))
+            # An existing queue item may move to submitted history. Require
+            # a net new occurrence across both roles at the original geometry.
+            roles = ("queued", "submitted")
+            if self.agy:
+                prior = sum(baseline[(role, self.agy_text)] for role in roles)
+                present = sum(receipt[(role, self.agy_text)] for role in roles)
+                new_agy_task = present > prior and empty_composer(frame, current)
             for kind in ("submitted", "queued"):
-                if self.agy and (not empty_composer(frame, current) or old_agy_task):
+                if self.agy and not new_agy_task:
                     continue
                 if not literal and self.enters and any(receipt[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                     if self.diagnostic is not None:
@@ -1402,6 +1422,8 @@ class Sender:
                     fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
                     if self.agy:
                         baseline |= fresh
+                        if fresh[("queued", self.agy_text)]:
+                            raise DeliveryError("matching-agy-task-already-queued", 3)
                     for kind in ("submitted", "queued"):
                         if not literal and self.enters and any(fresh[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                             if self.diagnostic is not None:

@@ -138,6 +138,14 @@ sys.exit(status)
         self.assertIn('--expect-agy', args)
         self.assertEqual(args[args.index('--agy-footer')+1], 'Gemini 4 Neon · high')
 
+    def test_unsupported_model_label_refuses_before_window_creation(self):
+        self.write(self.bin/'agy', '#!/bin/bash\nprintf "fixture-model\\tUnrecognized 2 (High)\\n"\n')
+        result = self.launch('agy', extra=['--model', 'fixture-model'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('unsupported agy model footer', result.stderr)
+        self.assertFalse((self.root/'launch').exists())
+        self.assertEqual(self.messages(), [])
+
     def test_no_prompt_needs_no_message_or_transcript(self):
         self.assertEqual(self.launch('agy',task=False).returncode,0)
         self.assertEqual(self.messages(),[])

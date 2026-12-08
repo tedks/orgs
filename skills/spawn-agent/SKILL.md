@@ -223,11 +223,13 @@ human typing is the blocker; a model call is unnecessary for that case.
 
 `read` shows 200 history rows plus the visible pane. No agent implementation,
 transcript, native queue API, process registry or daemon is needed. For agy, use plain text whose lines fit the pane, including short multiline
-tasks. A final file newline is allowed. Agy delivery requires a recognized
+tasks in an idle pane. Busy and queued panes accept single-line tasks. A final file newline is allowed. Agy delivery requires a recognized
 native composer, the exact draft, one Enter, and a fresh styled submitted or
 queued row. Trust screens, onboarding, unrecognized themes, collapsed pastes
 and hidden receipts can require operator attention. An ambiguous attempt
-stays journaled and must not be replayed.
+stays journaled and must not be replayed. If an identical task is still
+visibly queued, the sender defers before paste. Once submitted, a repeated
+task needs an additional receipt at the same pane size.
 Read [transport details](references/tmux-messaging.md) for options, evidence
 limits and extending screen recognition. The old `claude-send.sh` entrypoint
 retains its legacy transport-only behavior; use `tmux-message` for confirmation.

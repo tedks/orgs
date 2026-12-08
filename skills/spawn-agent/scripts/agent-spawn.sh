@@ -245,9 +245,9 @@ if [[ "$agent" == agy ]]; then
             echo "Error: agy model is absent or ambiguous" >&2; exit 1;
         }
         if [[ -n "$prompt_file" || -n "$prompt" ]]; then
-            label_re='^(.+) [(](Low|Medium|High|XHigh|Max)[)]$'
+            label_re='^((Gemini|Claude|GPT) [[:alnum:]_.()/ -]+) [(](Low|Medium|High|XHigh|Max)[)]$'
             [[ "$label" =~ $label_re ]] || { echo "Error: unsupported agy model footer" >&2; exit 1; }
-            effort=$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[2]}")
+            effort=$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[3]}")
             agy_guard+=(--agy-footer "${BASH_REMATCH[1]} · $effort")
         fi
     fi
