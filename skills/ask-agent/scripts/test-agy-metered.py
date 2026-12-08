@@ -62,6 +62,8 @@ require(spec["modelProvider"] == ("" if scenario == "available" else "gemini"))
 require(("GEMINI_API_KEY" in os.environ) == (scenario != "available"))
 require(spec["toolPermission"] == "strict" and "command(*)" in spec["permissions"]["deny"])
 require(Path(".agents/agents", agent+".md").is_file())
+resume = "--conversation" in args
+sid = args[args.index("--conversation")+1] if resume else str(uuid.uuid4())
 if agent == "formal-diff-review":
     require(home != operator and Path.cwd().parent == home)
     require(all(Path(os.environ["XDG_"+kind+"_HOME"]).parent == home
@@ -70,12 +72,17 @@ if agent == "formal-diff-review":
     require(not (home/".agents/skills/probe/SKILL.md").exists())
     require((Path(".git")/"HEAD").is_file())
     require("Formal frozen-diff review" in Path(".agents/agents", agent+".md").read_text())
+    memory = home/".gemini/antigravity-cli/brain/canary"
+    if resume:
+        require(memory.read_text() == sid)
+    else:
+        require(not memory.exists())
+        memory.parent.mkdir(parents=True)
+        memory.write_text(sid)
     with (operator/"formal-workdirs").open("a") as f:
         print(Path.cwd(), file=f)
 else:
     require(home == operator and not Path("AGENTS.md").exists())
-resume = "--conversation" in args
-sid = args[args.index("--conversation")+1] if resume else str(uuid.uuid4())
 emit({"event":"init","conversation_id":sid, "init":{"model":"other" if scenario=="model" else model,
       "agent":agent,"permission_mode":"strict"}})
 msg = sys.stdin.readline()
@@ -171,7 +178,65 @@ class Metered(unittest.TestCase):
         self.assertTrue(Path(workdirs[0]).is_dir())
         completed = [r for r in self.receipts() if r.get("profile") and r["status"] == "complete"]
         self.assertEqual([r["usage"]["total_tokens"] for r in completed], [10, 10])
-        self.assertEqual({r["profile_sha256"] for r in completed}, {Path(workdirs[0]).parent.name})
+        self.assertEqual({r["profile_sha256"] for r in completed}, {Path(workdirs[0]).parent.parent.name})
+        self.assertEqual({r["seat_id"] for r in completed}, {Path(workdirs[0]).parent.name})
+
+    def test_formal_fresh_seats_do_not_share_native_memory(self):
+        sids = []
+        for _ in range(2):
+            self.assertEqual(self.call("ok", operator=False).returncode, 0)
+            sids.append(self.sid.read_text().strip())
+        first, second = map(Path, (self.home/"formal-workdirs").read_text().splitlines())
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.parent.parent, second.parent.parent)
+        self.assertEqual(self.call("ok", "-r", sids[0], operator=False).returncode, 0)
+        self.assertEqual(Path((self.home/"formal-workdirs").read_text().splitlines()[-1]), first)
+        # A damaged first seat must leave the second SID and a fresh seat usable.
+        (first/".git").rename(self.home/"displaced-first-git")
+        self.assertNotEqual(self.call("ok", "-r", sids[0], operator=False).returncode, 0)
+        self.assertEqual(self.call("ok", "-r", sids[1], operator=False).returncode, 0)
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        self.assertEqual(self.counts(), ["init", "dispatch"] * 5)
+
+    def test_formal_resume_rejects_unverified_or_malformed_seat_binding(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        first = self.sid.read_text().strip()
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        second = self.sid.read_text().strip()
+        binding = self.root/"sessions"/first
+        actual = json.loads(binding.read_bytes())
+        unrelated = json.loads((self.root/"sessions"/second).read_bytes())["seat_id"]
+        for contents, diagnostic in (
+            (json.dumps(actual | {"seat_id": "../../outside"}), b"invalid formal reviewer seat binding"),
+            (json.dumps(actual | {"seat_id": unrelated}), b"invalid formal reviewer seat binding"),
+            (json.dumps({k: v for k, v in actual.items() if k != "seat_id"}), b"invalid formal reviewer seat binding"),
+            ("not JSON", b"malformed session binding or receipt"),
+            ("[]", b"malformed session binding or receipt"),
+        ):
+            with self.subTest(contents=contents):
+                binding.write_text(contents)
+                result = self.call("ok", "-r", first, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(self.counts(), ["init", "dispatch"] * 2)
+
+    def test_formal_resume_rejects_symlinked_or_malformed_receipt(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        sid = self.sid.read_text().strip()
+        receipt = next(self.root.glob("*.json"))
+        displaced = receipt.rename(self.home/"displaced-receipt")
+        receipt.symlink_to(displaced)
+        result = self.call("ok", "-r", sid, operator=False)
+        self.assertIn(b"unavailable or unsafe session binding or receipt", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        receipt.unlink()
+        displaced.rename(receipt)
+        receipt.write_text("{")
+        result = self.call("ok", "-r", sid, operator=False)
+        self.assertIn(b"malformed session binding or receipt", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.sid.read_text().strip(), sid)
+        self.assertEqual(self.counts(), ["init", "dispatch"])
 
     def test_formal_resume_requires_matching_policy_digest(self):
         self.assertEqual(self.call("ok", operator=False).returncode, 0)

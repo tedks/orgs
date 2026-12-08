@@ -69,11 +69,10 @@ agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$p
 ```
 
 The qualified agy 1.5.26 launcher supplies a dedicated frozen-diff rule in a
-generated workspace and keeps native conversations in a private home under
-`formal-review-v1/<policy-digest>` in the ask-agent state directory. Use the same
-state directory, model, and route when resuming. Session receipts bind the
-formal profile and policy digest. When the policy changes, start a fresh seat
-with the whole frozen diff.
+generated workspace. Each fresh seat gets its own native home under
+`formal-review-v1/<policy-digest>/<seat-id>` in the ask-agent state directory.
+Warm resumes use only the native home linked by the verified conversation
+binding and prior receipt. Use the same state directory, model, and route.
 
 Legacy unmetered headless calls require explicit `--agy-operator` to dispatch.
 Use it for ordinary project and global discovery and for resuming ordinary
@@ -86,8 +85,10 @@ key route. `--agy-route subscription` and a quota result selecting
 subscription leave the seat EMPTY until isolated native subscription
 authentication is qualified. Keep the formal state directory dedicated to the
 launcher. It verifies the generated workspace and known profile layout before
-starting a call. A warm resume refuses a missing or altered workspace. The
-private runtime cache and conversation store are owned by the qualified native
+starting a call. A warm resume refuses a missing or altered workspace, a
+damaged binding, or an older shared-profile session. When continuity is
+unavailable, record the reset and start with the whole frozen diff in a fresh
+seat. The private runtime cache and conversation store are owned by the qualified native
 binary and must remain under that profile's control.
 
 ## Instructions

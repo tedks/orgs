@@ -1,5 +1,5 @@
 """One native agy invocation in a neutral workspace, with private call accounting."""
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
@@ -19,6 +19,7 @@ import uuid
 COUNTERS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
 MODEL = re.compile(r"gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)")
 SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SEAT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
 REVIEW_HEAD = b"ref: refs/heads/review\n"
@@ -86,12 +87,21 @@ def save(directory, name, value):
 
 
 def load_binding(directory, name):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError:
+        raise Refused("unavailable or unsafe session binding or receipt") from None
     with os.fdopen(fd) as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Refused("unsafe session binding")
-        return json.load(f)
+        try:
+            value = json.load(f)
+        except ValueError:
+            raise Refused("malformed session binding or receipt") from None
+        if not isinstance(value, dict):
+            raise Refused("malformed session binding or receipt")
+        return value
 
 
 def reserve_session(root, sessions, sid, resume, binding, call):
@@ -110,6 +120,11 @@ def reserve_session(root, sessions, sid, resume, binding, call):
                     or terminal.get("exit") != 0 or terminal.get("cli_exit") != 0
                     or any(terminal.get(k) != v for k, v in binding.items())):
                 raise Refused("prior call lacks a successful terminal receipt")
+            if binding["profile"] == REVIEW_PROFILE:
+                seat = previous.get("seat_id")
+                if (not isinstance(seat, str) or not SEAT.fullmatch(seat)
+                        or terminal.get("seat_id") != seat or terminal.get("conversation_id") != sid):
+                    raise Refused("invalid formal reviewer seat binding")
         else:
             try:
                 os.stat(sid, dir_fd=sessions, follow_symlinks=False)
@@ -267,14 +282,21 @@ def reviewer_directory(path, allowed, *, exact=False):
 
 
 def reviewer_file(path, expected, *, structured=False):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refused("unavailable or unsafe formal reviewer file") from None
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
             raise Refused("unsafe formal reviewer file")
         limit = 4096 if structured else len(expected)
         data = f.read(limit + 1)
-        if len(data) > limit or (json.loads(data) if structured else data) != expected:
+        try:
+            value = json.loads(data) if structured and len(data) <= limit else data
+        except ValueError:
+            raise Refused("malformed formal reviewer configuration") from None
+        if value != expected:
             raise Refused("formal reviewer profile changed")
 
 
@@ -318,6 +340,8 @@ def validate_reviewer_home(profile):
 
 def prepare_reviewer(profile, agent, resume):
     workspace = profile/"workspace"
+    if resume and not profile.is_dir():
+        raise Refused("formal reviewer seat is missing")
     with private_dir(profile) as directory:
         fcntl.flock(directory, fcntl.LOCK_EX)
         if not workspace.exists() and not workspace.is_symlink():
@@ -387,15 +411,7 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             raise Refused("trusted absolute agy executable required")
         if reviewer:
             qualify_reviewer(binary)
-            profile = path/REVIEW_PROFILE/digest
-            workspace = prepare_reviewer(profile, agent_spec, resume)
-            env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
-                       XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),
-                       XDG_CACHE_HOME=str(profile/"cache"))
-            workdir = nullcontext(workspace)
-        else:
-            workdir = tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path)
-        with workdir as cwd:
+        with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
             if policy == "quota":
                 # Native account discovery stays with the operator. The probe has no prompt or key.
                 probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=quota_env, stdin=subprocess.DEVNULL,
@@ -414,10 +430,26 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             key = os.environ.get("GEMINI_API_KEY") if route == "key" else None
             if route == "key" and not key:
                 raise Refused("missing environment credential")
+            if resume:
+                reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
             settings = dict(modelProvider="gemini" if route == "key" else "", toolPermission="strict",
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
             if reviewer:
                 agent = "formal-diff-review"
+                parent = path/REVIEW_PROFILE/digest
+                if resume:
+                    seat = reserved_resume["seat_id"]
+                else:
+                    seat = str(uuid.uuid4())
+                    with private_dir(parent) as directory:
+                        os.mkdir(seat, mode=0o700, dir_fd=directory)
+                        os.fsync(directory)
+                receipt["seat_id"] = binding["seat_id"] = seat
+                profile = parent/seat
+                cwd = prepare_reviewer(profile, agent_spec, resume)
+                env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
+                           XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),
+                           XDG_CACHE_HOME=str(profile/"cache"))
             else:
                 agent = "prompt-review"
                 profiles = Path(cwd)/".agents/agents"
@@ -431,7 +463,6 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
-                reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
                 args += ["--conversation", resume]
             message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
             if sid_tmp:
