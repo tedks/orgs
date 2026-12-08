@@ -1,8 +1,8 @@
 """One native agy invocation in a neutral workspace, with private call accounting."""
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -25,44 +25,65 @@ class Refused(Exception):
     """Only constant, safe diagnostics may leave the adapter."""
 
 
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def open_child(parent, name):
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+    except FileNotFoundError:
+        try:
+            os.mkdir(name, mode=0o700, dir_fd=parent)
+            os.fsync(parent)
+        except FileExistsError:
+            pass
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+
+
+@contextmanager
 def private_dir(path):
-    if not path.is_absolute():
-        raise Refused("absolute state path required")
-    # Reject redirected/shared ancestry. A private child of a sticky temp root is safe.
+    if not path.is_absolute() or ".." in path.parts:
+        raise Refused("absolute state path without parent traversal required")
+    directory = os.open(path.anchor, DIRECTORY_FLAGS)
     enclosed = False
-    for parent in reversed(path.parents[:-1]):
-        if parent.exists() or parent.is_symlink():
-            info = parent.lstat()
-            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid()) or
+    try:
+        for name in path.parts[1:]:
+            child = open_child(directory, name)
+            os.close(directory)
+            directory = child
+            info = os.fstat(directory)
+            if (info.st_uid not in (0, os.getuid()) or
                     (not enclosed and info.st_mode & 0o022 and not (info.st_uid == 0 and info.st_mode & stat.S_ISVTX))):
                 raise Refused("unsafe state directory ancestry")
             enclosed |= info.st_uid == os.getuid() and not (info.st_mode & 0o077)
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise Refused("private state directory required")
-    return path
+        info = os.fstat(directory)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Refused("private state directory required")
+        yield directory
+    finally:
+        os.close(directory)
 
 
-def save(path, value):
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
-        try:
+def save(directory, name, value):
+    scratch = ".tmp-" + uuid.uuid4().hex
+    fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w") as f:
             json.dump(value, f, separators=(",", ":"))
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-            os.replace(f.name, path)
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        finally:
-            Path(f.name).unlink(missing_ok=True)
+        os.replace(scratch, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(scratch, dir_fd=directory)
+        except FileNotFoundError:
+            pass
 
 
-def load_binding(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def load_binding(directory, name):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd) as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -70,32 +91,34 @@ def load_binding(path):
         return json.load(f)
 
 
-def reserve_session(sessions, sid, resume, binding):
+def reserve_session(root, sessions, sid, resume, binding, call):
     # Serialize the short claim, then leave a durable hold during the native call.
-    fd = os.open(sessions, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        path = sessions/sid
+        fcntl.flock(sessions, fcntl.LOCK_EX)
         if resume:
-            previous = load_binding(path)
+            previous = load_binding(sessions, sid)
             if any(previous.get(k) != v for k, v in binding.items()) or "turns" not in previous:
                 raise Refused("resume requires an idle verified route and model")
             prior_call = previous.get("call")
             if not isinstance(prior_call, str) or not SID.fullmatch(prior_call):
                 raise Refused("missing completed call binding")
-            terminal = load_binding(sessions.parent/(prior_call + ".json"))
+            terminal = load_binding(root, prior_call + ".json")
             if (terminal.get("call") != prior_call or terminal.get("status") != "complete"
                     or terminal.get("exit") != 0 or terminal.get("cli_exit") != 0
                     or any(terminal.get(k) != v for k, v in binding.items())):
                 raise Refused("prior call lacks a successful terminal receipt")
         else:
-            if path.exists() or path.is_symlink():
+            try:
+                os.stat(sid, dir_fd=sessions, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
                 raise Refused("fresh conversation already bound")
             previous = {"turns": 0, "last_step": -1, "usage": dict.fromkeys(COUNTERS, 0)}
-        save(path, {"pending": True})
+        save(sessions, sid, {"pending": True, "call": call})
         return previous
     finally:
-        os.close(fd)
+        fcntl.flock(sessions, fcntl.LOCK_UN)
 
 
 def quota_route(blob, now):
@@ -111,7 +134,7 @@ def quota_route(blob, now):
             continue
         fraction = row["remaining_fraction"]
         if (name in buckets or type(fraction) not in (int, float) or
-                not math.isfinite(fraction) or not 0 <= fraction <= 1 or
+                not 0 <= fraction <= 1 or
                 row["window"] != name.removeprefix("gemini-") or
                 type(row.get("disabled", False)) is not bool):
             raise Refused("invalid Gemini quota bucket")
@@ -150,6 +173,11 @@ def read_turn(data, sid, previous, receipt):
     events = [json.loads(line) for line in data.splitlines() if line.strip()]
     if not events or events[-1]["event"] != "result":
         raise Refused("incomplete native stream")
+    result = events[-1]["result"]
+    if result["conversation_id"] != sid:
+        raise Refused("result identity mismatch")
+    aggregate = usage_of(result.get("usage"))
+    receipt["reported_session_usage"] = aggregate
     steps = {}
     user_index = None
     last_step = previous["last_step"]
@@ -174,10 +202,6 @@ def read_turn(data, sid, previous, receipt):
             if type(index) is not int or index in steps or counts is None:
                 raise Refused("ambiguous per-call usage")
             steps[index] = counts
-    result = events[-1]["result"]
-    if result["conversation_id"] != sid:
-        raise Refused("result identity mismatch")
-    aggregate = usage_of(result.get("usage"))
     if result.get("num_turns") != previous["turns"] + 1:
         raise Refused("unexpected conversation turn count")
     if steps:
@@ -197,8 +221,19 @@ def run(policy, model, resume, sid_tmp, sid_file):
         raise Refused("explicit Gemini model and valid conversation identity required")
     if policy not in {"key", "quota"}:
         raise Refused("unknown metering policy")
-    root = private_dir(Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"ask-agent-agy")
-    sessions = private_dir(root/"sessions")
+    path = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"ask-agent-agy"
+    with private_dir(path) as root:
+        sessions = open_child(root, "sessions")
+        try:
+            info = os.fstat(sessions)
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Refused("private sessions directory required")
+            return run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path)
+        finally:
+            os.close(sessions)
+
+
+def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
     binary = shutil.which("agy")
     if not binary or not Path(binary).is_absolute():
         raise Refused("trusted absolute agy executable required")
@@ -206,18 +241,21 @@ def run(policy, model, resume, sid_tmp, sid_file):
     # proxy, ADC and unrelated secret variables do not cross this boundary.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                        "XDG_STATE_HOME", "SSL_CERT_FILE", "LANG") if k in os.environ}
-    prompt = sys.stdin.buffer.read().decode("utf-8")
+    try:
+        prompt = sys.stdin.buffer.read().decode("utf-8")
+    except UnicodeDecodeError:
+        raise Refused("prompt must be UTF-8") from None
     if not prompt.strip():
         raise Refused("empty prompt")
     call = str(uuid.uuid4())
-    record = root/(call + ".json")
+    record = call + ".json"
     receipt = dict(version=1, call=call, policy=policy, model=model, route=None,
                    status="preflight", usage=None, cli_exit=None, exit=None)
-    save(record, receipt)
+    save(root, record, receipt)
     print("ask-agent: call " + call, file=sys.stderr)
     reserved_resume = None
     try:
-        with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir="/tmp") as cwd:
+        with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
             if policy == "quota":
                 probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
@@ -244,7 +282,7 @@ def run(policy, model, resume, sid_tmp, sid_file):
             args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
-                reserved_resume = reserve_session(sessions, resume, True, binding)
+                reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
                 args += ["--conversation", resume]
             message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
             with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -258,40 +296,43 @@ def run(policy, model, resume, sid_tmp, sid_file):
                     finally:
                         signal.alarm(0)
                     sid = check_init(init, model, resume, agent)
-                    previous = reserved_resume if resume else reserve_session(sessions, sid, False, binding)
+                    receipt["conversation_id"] = sid
+                    previous = reserved_resume if resume else reserve_session(root, sessions, sid, False, binding, call)
                     receipt["status"] = "submitted-outcome-unknown"
-                    save(record, receipt)
+                    save(root, record, receipt)
                     data, _ = child.communicate(message.encode(), timeout=900)
                 finally:
                     if child.poll() is None:
                         child.kill()
                     receipt["cli_exit"] = child.wait()
-            reply, cursor = read_turn(data, sid, previous, receipt)
-            if receipt["cli_exit"]:
-                raise Refused("native process failed")
-            if env.get("GEMINI_API_KEY") and env["GEMINI_API_KEY"] in reply:
-                raise Refused("credential-shaped reply withheld")
-            save(sessions/sid, binding | cursor | {"call": call})
-            if sid_tmp:
-                try:
-                    Path(sid_tmp).write_text(sid + "\n")
-                    os.replace(sid_tmp, sid_file)
-                except OSError:
-                    receipt.update(status="session-output-failed", exit=5)
-                    save(record, receipt)
-                    print("ask-agent: could not write session id", file=sys.stderr)
-                    sys.stdout.write(reply)
-                    return 5
-                print("ask-agent: session id: " + sid, file=sys.stderr)
-            sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
-            sys.stdout.flush()
-            receipt.update(status="complete", exit=0)
-            save(record, receipt)
+        reply, cursor = read_turn(data, sid, previous, receipt)
+        if receipt["cli_exit"]:
+            raise Refused("native process failed")
+        if env.get("GEMINI_API_KEY") and env["GEMINI_API_KEY"] in reply:
+            raise Refused("credential-shaped reply withheld")
+        save(sessions, sid, binding | cursor | {"call": call})
+        if sid_tmp:
+            try:
+                Path(sid_tmp).write_text(sid + "\n")
+                os.replace(sid_tmp, sid_file)
+            except OSError:
+                receipt.update(status="session-output-failed", exit=5)
+                save(root, record, receipt)
+                print("ask-agent: could not write session id", file=sys.stderr)
+                sys.stdout.write(reply)
+                return 5
+        print("ask-agent: session id: " + sid, file=sys.stderr)
+        sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
+        sys.stdout.flush()
+        receipt.update(status="complete", exit=0)
+        save(root, record, receipt)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, Refused):
         if reserved_resume is not None and receipt["status"] == "preflight":
-            save(sessions/resume, reserved_resume)
+            save(sessions, resume, reserved_resume)
+        if receipt["status"] == "complete":
+            receipt["status"] = "completion-unconfirmed"
         receipt["exit"] = 1
-        save(record, receipt)
+        save(root, record, receipt)
         raise
 
 

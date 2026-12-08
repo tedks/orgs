@@ -1,6 +1,7 @@
 """Exercise the installed-style bash entry point with a deterministic native CLI."""
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -32,6 +33,8 @@ if args == ["usage", "--json"]:
                {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
     if scenario == "available":
         buckets[0]["remaining_fraction"] = 0.7
+    if scenario == "oversize":
+        buckets[0]["remaining_fraction"] = 10**400
     if scenario == "unknown":
         buckets = []
     if scenario == "expired":
@@ -123,9 +126,9 @@ class Metered(unittest.TestCase):
         self.assertEqual(self.counts(),["probe","init","dispatch"]*2)
 
     def test_quota_refusals(self):
-        for scenario in ("unknown","expired"):
+        for scenario in ("unknown","expired","oversize"):
             self.assertNotEqual(self.call(scenario,mode="quota").returncode,0)
-        self.assertEqual(self.counts(),["probe","probe"])
+        self.assertEqual(self.counts(),["probe"]*3)
 
     def test_wrong_model_before_prompt(self):
         self.assertNotEqual(self.call("model").returncode,0)
@@ -173,6 +176,29 @@ class Metered(unittest.TestCase):
         record.write_text(json.dumps(receipt))
         self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
         self.assertEqual(self.counts(),["init","dispatch"])
+
+    def test_receipt_writes_stay_with_open_directory(self):
+        api = runpy.run_path(str(ENTRY.with_name("agy-metered.py")))
+        store = self.home/"ledger"
+        with api["private_dir"](store) as directory:
+            original = store.rename(self.home/"original")
+            store.mkdir()
+            api["save"](directory, "receipt.json", {"exit": 0})
+            self.assertEqual(json.loads((original/"receipt.json").read_bytes()), {"exit": 0})
+            self.assertFalse((store/"receipt.json").exists())
+
+    def test_closed_answer_stream_clears_session_output(self):
+        (self.home/"scenario").write_text("ok")
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as output:
+            result = subprocess.run([str(ENTRY), "agy", "--agy-route", "key", "-m", MODEL,
+                                     "-S", str(self.sid), "private prompt"],
+                                    env=self.env, stdout=output, stderr=subprocess.PIPE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.sid.read_bytes(), b"")
+        self.assertEqual(self.counts().count("dispatch"), 1)
+        self.assertEqual(self.receipts()[0]["usage"]["total_tokens"], 10)
 
     def test_preconditions(self):
         self.assertNotEqual(self.call("ok","-d",str(self.home)).returncode,0)
