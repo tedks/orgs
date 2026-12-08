@@ -436,9 +436,9 @@ class DiagnosticFile:
 # Measured agy palette. The transcript uses bold blue, the live prompt bright
 # blue, and queue rows gray. An unrecognized rendering stays unconfirmed.
 AGY_PROMPT = re.compile(r"\x1b\[94m>\x1b\[39m(?: ([^\x1b]*))?")
-AGY_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)\x1b\[0m")
-AGY_OPEN_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)")
-AGY_CONT = re.compile(r"\x1b\[1m\x1b\[34m  ([^\x1b]*)\x1b\[0m")
+AGY_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)(\x1b\[0m)?")
+AGY_CONT = re.compile(r"\x1b\[1m\x1b\[34m  ([^\x1b]*)(\x1b\[0m)?")
+AGY_CARRIED_CONT = re.compile(r"  ([^\x1b]*)(\x1b\[0m)?")
 AGY_QUEUE = re.compile(r"\x1b\[90m▸ ([^\x1b]+) \(alt\+m to send immediately\)\x1b\[39m")
 AGY_FOOTER = re.compile(r"(?:Gemini|Claude|GPT) [\w .()/-]+ · (?:low|medium|high|xhigh|max)")
 
@@ -483,28 +483,24 @@ def agy_records(frame, inp):
     transcript_rule = "─" * min(frame.width, 60)
     for i in range(1, top):
         user = AGY_USER.fullmatch(rows[i])
-        if styles.strip_ansi(rows[i-1]) != transcript_rule:
+        if user is None or styles.strip_ansi(rows[i-1]) != transcript_rule:
             continue
-        if user:
-            parts = [user[1]]
-            for j in range(i+1, top):
-                cont = AGY_CONT.fullmatch(rows[j])
-                if not cont:
-                    break
-                parts.append(cont[1])
+        parts = [user[1]]
+        style_open = user[2] is None
+        j = i + 1
+        while j < top:
+            continuation = AGY_CONT.fullmatch(rows[j])
+            if continuation is None and style_open:
+                continuation = AGY_CARRIED_CONT.fullmatch(rows[j])
+            if continuation is None:
+                break
+            parts.append(continuation[1])
+            style_open = continuation[2] is None
+            j += 1
+        # tmux can close bold blue on any row or carry it across the blank
+        # separator to the next reset. Require a complete user block.
+        if not style_open or (j+1 < top and rows[j] == "" and rows[j+1].startswith("\x1b[0m")):
             records[("submitted", "\n".join(parts))] += 1
-        else:
-            # tmux may carry bold blue across a blank separator and emit the
-            # reset on the following row. Require that boundary explicitly.
-            opened = AGY_OPEN_USER.fullmatch(rows[i])
-            if opened:
-                parts = [opened[1]]
-                j = i + 1
-                while j < top and rows[j].startswith("  ") and "\x1b" not in rows[j]:
-                    parts.append(rows[j][2:])
-                    j += 1
-                if j+1 < top and rows[j] == "" and rows[j+1].startswith("\x1b[0m"):
-                    records[("submitted", "\n".join(parts))] += 1
     if inp.agy_hint == "Press up to edit queued messages":
         for row in reversed(rows[:top]):
             queued = AGY_QUEUE.fullmatch(row)

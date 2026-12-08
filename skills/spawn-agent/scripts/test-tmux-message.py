@@ -248,11 +248,13 @@ class AgySenderTests(unittest.TestCase):
 
     def test_multiline_deferred_reset_matches_whole_record(self):
         terminal = AgyTerminal()
-        terminal.old = ("\x1b[90m" + "─"*60 + "\x1b[39m\n"
-                        "\x1b[1m\x1b[34m> first line\n  next line\n\n\x1b[0m  reply\n")
-        frame = terminal.frame()
-        receipts = m.agy_records(frame, m.agy_composer(frame))
-        self.assertEqual(receipts, {('submitted', 'first line\nnext line'): 1})
+        for first_end, next_start in (('', ''), ('\x1b[0m', '\x1b[1m\x1b[34m')):
+            terminal.old = ("\x1b[90m" + "─"*60 + "\x1b[39m\n"
+                            + "\x1b[1m\x1b[34m> first line" + first_end + "\n"
+                            + next_start + "  next line\n\n\x1b[0m  reply\n")
+            frame = terminal.frame()
+            receipts = m.agy_records(frame, m.agy_composer(frame))
+            self.assertEqual(receipts, {('submitted', 'first line\nnext line'): 1})
 
     def test_duplicate_requires_additional_receipt_at_original_geometry(self):
         terminal = AgyTerminal()
