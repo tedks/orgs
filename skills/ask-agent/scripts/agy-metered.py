@@ -246,6 +246,16 @@ def reviewer_agent():
             b"inheritScopes: none\n---\n" + rule)
 
 
+def qualify_reviewer(binary):
+    with tempfile.TemporaryDirectory(prefix="ask-agent-agy-version-", dir="/tmp") as directory:
+        env = {"HOME": directory, "PATH": os.environ.get("PATH", os.defpath)}
+        version = subprocess.run([binary, "--version"], cwd=directory, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=15)
+    if version.returncode or version.stdout.strip() != b"1.5.26":
+        raise Refused("formal review requires qualified agy 1.5.26")
+
+
 def reviewer_directory(path, allowed, *, exact=False):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
@@ -344,9 +354,6 @@ def prepare_reviewer(profile, agent, resume):
 
 
 def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer):
-    binary = shutil.which("agy")
-    if not binary or not Path(binary).is_absolute():
-        raise Refused("trusted absolute agy executable required")
     # Only operator-owned runtime inputs reach agy. In particular, endpoint,
     # proxy, ADC and unrelated secret variables do not cross this boundary.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
@@ -368,13 +375,18 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
     print("ask-agent: call " + call, file=sys.stderr)
     reserved_resume = None
     try:
-        if policy == "subscription":
-            receipt["route"] = "subscription"
-            raise Refused("formal subscription unavailable pending isolated native authentication qualification")
         if reviewer:
             agent_spec = reviewer_agent()
             digest = hashlib.sha256(agent_spec).hexdigest()
             receipt["profile_sha256"] = digest
+        if policy == "subscription":
+            receipt["route"] = "subscription"
+            raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+        binary = shutil.which("agy")
+        if not binary or not Path(binary).is_absolute():
+            raise Refused("trusted absolute agy executable required")
+        if reviewer:
+            qualify_reviewer(binary)
             profile = path/REVIEW_PROFILE/digest
             workspace = prepare_reviewer(profile, agent_spec, resume)
             env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
@@ -406,11 +418,6 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
             if reviewer:
                 agent = "formal-diff-review"
-                version = subprocess.run([binary, "--version"], cwd=cwd, env=env,
-                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.DEVNULL, timeout=15)
-                if version.returncode or version.stdout.strip() != b"1.5.26":
-                    raise Refused("formal review requires qualified agy 1.5.26")
             else:
                 agent = "prompt-review"
                 profiles = Path(cwd)/".agents/agents"

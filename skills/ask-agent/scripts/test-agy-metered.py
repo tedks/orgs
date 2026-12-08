@@ -46,6 +46,10 @@ if args == ["usage", "--json"]:
     sys.exit()
 if args == ["--version"]:
     require("GEMINI_API_KEY" not in os.environ)
+    require(home != operator and Path.cwd() == home)
+    require(not any(var.startswith("XDG_") for var in os.environ))
+    with (operator/"versions").open("a") as f:
+        print("version", file=f)
     print("1.5.27" if scenario == "version" else "1.5.26")
     sys.exit()
 log("init")
@@ -190,8 +194,13 @@ class Metered(unittest.TestCase):
                 self.assertIn(b"formal subscription unavailable", result.stderr)
                 self.assertEqual(result.stdout, b"")
                 self.assertEqual(self.sid.read_text(), "existing\n")
+                if mode == "subscription":
+                    self.assertFalse((self.home/"versions").exists())
+                    self.assertFalse((self.root/"formal-review-v1").exists())
         self.assertEqual(self.counts(), ["probe"])
+        self.assertEqual((self.home/"versions").read_text().splitlines(), ["version"])
         self.assertTrue(all(r["route"] == "subscription" and r["usage"] is None
+                            and len(r["profile_sha256"]) == 64
                             and r["status"] == "preflight" for r in self.receipts()))
 
     def test_formal_quota_can_select_key_before_submission(self):
@@ -210,9 +219,13 @@ class Metered(unittest.TestCase):
         self.assertEqual(self.sid.read_text(), "existing\n")
 
     def test_formal_review_refuses_unqualified_native_version(self):
-        result = self.call("version", "--agy-reviewer")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b"requires qualified agy", result.stderr)
+        for mode in ("key", "quota"):
+            with self.subTest(mode=mode):
+                result = self.call("version", mode=mode, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"requires qualified agy", result.stderr)
+                self.assertFalse((self.root/"formal-review-v1").exists())
+        self.assertEqual((self.home/"versions").read_text().splitlines(), ["version", "version"])
         self.assertEqual(self.counts(), [])
 
     def test_formal_review_refuses_a_changed_workspace_rule(self):
