@@ -37,7 +37,10 @@ waiting for their turn to finish.
 
 All three launchers accept `--model MODEL`. For agy, choose a native ID from
 `agy models`. On a tasked launch the sender checks the advertised model and
-effort against the live footer before releasing the prompt.
+effort against the live footer before releasing the prompt. This selects the
+model for the main response. In agy 1.5.26, native chat-title generation also
+sent the prompt to Gemini Flash Lite. Interactive transport receipts cover
+message delivery. They do not measure total model usage or billing.
 Codex also accepts `--codex-bin EXECUTABLE`, or environment
 `SPAWN_CODEX_MODEL` / `SPAWN_CODEX_BIN`. Its startup update check is suppressed
 for that process only. Codex launches use `--no-alt-screen` to preserve tmux
