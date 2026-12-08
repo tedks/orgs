@@ -88,6 +88,7 @@ class Frame:
     history: str = ""
     width: int = 0
     height: int = 0
+    command: str = ""
 
 
 @dataclass
@@ -430,7 +431,75 @@ class DiagnosticFile:
             return False
 
 
+# Measured agy palette. The transcript uses bold blue, the live prompt bright
+# blue, and queue rows gray. An unrecognized rendering stays unconfirmed.
+AGY_PROMPT = re.compile(r"\x1b\[94m>\x1b\[39m(?: ([^\x1b]*))?")
+AGY_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)\x1b\[0m")
+AGY_CONT = re.compile(r"\x1b\[1m\x1b\[34m  ([^\x1b]*)\x1b\[0m")
+AGY_QUEUE = re.compile(r"\x1b\[90m▸ ([^\x1b]+) \(alt\+m to send immediately\)\x1b\[39m")
+AGY_FOOTER = re.compile(r"(?:Gemini|Claude|GPT) [\w .()/-]+ · (?:low|medium|high|xhigh|max)")
+
+
+def agy_composer(frame, expected_footer=None):
+    raw = frame.raw.splitlines()
+    plain = styles.strip_ansi(frame.raw).splitlines()
+    footer = next((i for i in range(len(plain)-1, -1, -1) if plain[i].strip()), -1)
+    rule = "─" * frame.width
+    if (frame.width < 16 or not 0 < frame.y < footer - 1 or plain[footer-1] != rule
+            or not raw[footer-1].startswith("\x1b[90m")):
+        return Input("unknown")
+    # The model span is dim in every qualified idle/busy/queued frame.
+    hint, sep, model = raw[footer].rpartition("\x1b[2m")
+    model = styles.strip_ansi(model).strip()
+    hint = styles.strip_ansi(hint).strip()
+    if (not sep or not AGY_FOOTER.fullmatch(model) or expected_footer and model != expected_footer
+            or hint not in {"", "? for shortcuts", "esc to cancel", "Press up to edit queued messages"}):
+        return Input("unknown")
+    top = next((i for i in range(frame.y-1, -1, -1) if plain[i] == rule), -1)
+    if top < 0 or not raw[top].startswith("\x1b[90m"):
+        return Input("unknown")
+    start, end = top + 1, footer - 1
+    first = AGY_PROMPT.fullmatch(raw[start])
+    if first is None or any(row and not row.startswith("  ") for row in raw[start+1:end]):
+        return Input("unknown")
+    text = "\n".join([first[1] or ""] + [row[2:] for row in raw[start+1:end]])
+    if not text and not hint:
+        return Input("unknown")
+    return Input("text" if text else "empty", text, start, end, (frame.x, frame.y-start), "agy")
+
+
+def agy_records(frame, inp):
+    records = Counter()
+    if inp.harness != "agy":
+        return records
+    visible = frame.raw.splitlines()
+    rows = (frame.history or frame.raw).splitlines()
+    top = len(rows) - len(visible) + inp.start - 1
+    # Read only transcript blocks before the live box. A pasted draft uses a
+    # different glyph style and never creates a receipt by itself.
+    transcript_rule = "─" * min(frame.width, 60)
+    for i in range(1, top):
+        user = AGY_USER.fullmatch(rows[i])
+        if user and styles.strip_ansi(rows[i-1]) == transcript_rule:
+            parts = [user[1]]
+            for row in rows[i+1:top]:
+                cont = AGY_CONT.fullmatch(row)
+                if not cont:
+                    break
+                parts.append(cont[1])
+            records[("submitted", "\n".join(parts))] += 1
+    if styles.strip_ansi(visible[inp.end+1]).lstrip().startswith("Press up to edit queued messages"):
+        for row in reversed(rows[:top]):
+            queued = AGY_QUEUE.fullmatch(row)
+            if not queued:
+                break
+            records[("queued", queued[1])] += 1
+    return records
+
+
 def composer(frame, expected_codex_text=None, expected_codex_footer=None):
+    if frame.command == "agy":
+        return agy_composer(frame)
     lines = styles.strip_ansi(frame.raw).splitlines()
     raw = frame.raw.splitlines()
     # Keep the pre-existing dialog guard on Codex and unknown layouts. A
@@ -528,6 +597,8 @@ def compact_input_is_empty(frame, inp):
 
 
 def empty_composer(frame, inp):
+    if inp.harness == "agy":
+        return inp.kind == "empty" and inp.cursor == (2, 0) and inp.end == inp.start + 1
     if inp.harness == "codex":
         return compact_input_is_empty(frame, inp)
     if inp.harness != "claude" or inp.kind != "empty" or inp.cursor != (2, 0):
@@ -542,6 +613,8 @@ def records(frame, inp, archived_codex_status=None):
     A new occurrence is required relative to the pre-paste history. Assistant
     prose containing the text without a user/queue marker is not a receipt.
     """
+    if frame.command == "agy":
+        return agy_records(frame, inp)
     visible = frame.raw.splitlines()
     # History includes the visible screen. Cut off the live input using the
     # captured visible suffix instead of treating its prompt as submitted text.
@@ -680,6 +753,9 @@ class Tmux:
         raise DeliveryError("receiver-changed")
 
     def check_receiver(self, *, allow_dead=False):
+        if not allow_dead and getattr(self, "expected_foreground", None):
+            if self.run("display-message", "-p", "-t", self.pane, "#{pane_current_command}").strip() != self.expected_foreground:
+                raise DeliveryError("receiver-changed")
         if (getattr(self, "receiver", None) is not None
                 and self.receiver_identity(allow_dead=allow_dead) != self.receiver):
             raise DeliveryError("receiver-changed")
@@ -687,15 +763,15 @@ class Tmux:
     def frame(self):
         # Recheck coordinates around capture; discard frames that scroll/resize
         # while being sampled. No application internals are involved.
-        fmt = "#{cursor_x}:#{cursor_y}:#{pane_width}:#{pane_height}:#{pane_in_mode}"
+        fmt = "#{cursor_x}:#{cursor_y}:#{pane_width}:#{pane_height}:#{pane_in_mode}:#{pane_current_command}"
         before = self.run("display-message", "-p", "-t", self.pane, fmt).strip()
         history = self.run("capture-pane", "-e", "-p", "-t", self.pane, "-S", "-2000")
         after = self.run("display-message", "-p", "-t", self.pane, fmt).strip()
         # A retained dead pane can show the original process's final exit
         # notice. Only capture is allowed after death, never key delivery.
         self.check_receiver(allow_dead=True)
-        values = before.split(":")
-        if before != after or len(values) != 5 or values[-1] != "0":
+        values = before.split(":", 5)
+        if before != after or len(values) != 6 or values[4] != "0":
             return Frame("", -1, -1)
         raw = "\n".join(history.splitlines()[-int(values[3]):]) + "\n"
         try:
@@ -703,7 +779,7 @@ class Tmux:
         except ValueError:
             width = 0  # Width was not required by the transport before diagnostics.
         return Frame(raw, int(values[0]), int(values[1]), history,
-                     width, int(values[3]))
+                     width, int(values[3]), values[5])
 
     def keys(self, *keys):
         self.check_receiver()
@@ -979,6 +1055,9 @@ class Sender:
         self.attempt = None
         self.blocking_attempt = None
         self.codex_fallback_footer = None
+        self.agy = getattr(options, "expect_agy", False)
+        self.agy_text = payload.removesuffix("\n")
+        self.agy_footer = getattr(options, "agy_footer", None)
         if self.typed and getattr(options, "literal_exit", False):
             raise DeliveryError("conflicting-input-modes")
         if self.typed and (len(payload.encode("utf-8")) > 200 or payload != payload.rstrip() or payload.endswith(";")):
@@ -987,6 +1066,8 @@ class Sender:
             raise DeliveryError("unsupported-typed-command")
 
     def input_evidence(self, inp):
+        if self.agy:
+            return inp.harness == "agy" and inp.kind == "text" and inp.text == self.agy_text and self.at_end(inp)
         if self.typed:
             return inp.kind == "text" and inp.text == self.payload
         return paste_evidence(inp, self.payload)
@@ -996,6 +1077,8 @@ class Sender:
         inp = composer(frame,
                        self.payload if self.pasted and self.codex_fallback_footer else None,
                        self.codex_fallback_footer)
+        if self.agy:
+            inp = agy_composer(frame, self.agy_footer) if frame.command == "agy" else Input("unknown")
         if self.diagnostic is not None:
             self.diagnostic.observe(frame, inp, self.diagnostic_phase)
         return frame, inp
@@ -1192,7 +1275,17 @@ class Sender:
             if blocked:
                 self.blocking_attempt = blocked[0].name
                 raise DeliveryError("unresolved-paste")
-        _, inp = self.ready()
+        initial, inp = self.ready()
+        if inp.harness == "agy":
+            self.agy = True
+            self.agy_footer = styles.strip_ansi(initial.raw.splitlines()[inp.end+1].rpartition("\x1b[2m")[2]).strip()
+            self.tmux.expected_foreground = "agy"
+            if (self.typed or self.payload.lstrip().startswith(("/", "!"))
+                    or self.agy_text != self.agy_text.strip("\n")
+                    or self.agy_text.split("\n", 1)[0].startswith(" ")
+                    or any(styles.cell_width(line) >= initial.width - 2 for line in self.payload.splitlines())
+                    or any(line.rstrip() != line for line in self.payload.splitlines())):
+                raise DeliveryError("unsupported-agy-task")
         if self.journal is not None and not (self.typed or getattr(self.o, "literal_exit", False)):
             try:
                 self.attempt = self.journal.prepare(self.tmux, self.payload)
@@ -1240,8 +1333,8 @@ class Sender:
         evidence_since = None
         last_enter = None
         input_disappeared = False
-        max_enters = 1 if literal else 2
-        accepted_forms = {normalized(self.payload)}
+        max_enters = 1 if literal or self.agy else 2
+        accepted_forms = {self.agy_text if self.agy else normalized(self.payload)}
         while self.clock() < deadline:
             frame, current = self.sample()
             now = self.clock()
@@ -1266,6 +1359,8 @@ class Sender:
             # A collapsed receipt is usable only if the same marker was seen
             # in this attempt's input. Existing marker history is in baseline.
             for kind in ("submitted", "queued"):
+                if self.agy and (not empty_composer(frame, current) or baseline[(kind, self.agy_text)]):
+                    continue
                 if not literal and self.enters and any(receipt[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                     if self.diagnostic is not None:
                         self.diagnostic.predicate("receipt_new", True)
@@ -1284,13 +1379,16 @@ class Sender:
                 if owned != fp:
                     evidence_since = now
                 owned = fp
-                accepted_forms.add(normalized(current.text))
+                if not self.agy:
+                    accepted_forms.add(normalized(current.text))
                 due = start + self.o.submit_delay if last_enter is None else last_enter + self.o.retry_wait
                 if (now >= due and now - evidence_since >= self.o.poll_interval
                         and self.enters < max_enters and not input_disappeared):
                     # Refresh receipt AND input immediately before each Enter.
                     confirm, live = self.sample()
                     fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
+                    if self.agy:
+                        baseline |= fresh
                     for kind in ("submitted", "queued"):
                         if not literal and self.enters and any(fresh[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                             if self.diagnostic is not None:
@@ -1326,6 +1424,8 @@ class Sender:
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target")
+    p.add_argument("--expect-agy", action="store_true", help="require an agy composer")
+    p.add_argument("--agy-footer", help="require the selected agy model and effort in the native footer")
     p.add_argument("--prompt-file", "-f", type=Path)
     p.add_argument("--diagnostic-file", type=Path,
                    help="write one owner-only structural record for this send attempt")
@@ -1344,6 +1444,8 @@ def options(argv=None):
     if o.verify_compact and (extra or not o.typed_command or o.literal_exit
                              or o.prompt_file is not None or o.message != "/compact"):
         p.exit(1, json.dumps({"status": "error", "reason": "verify-compact-requires-typed-bare-argument"}) + "\n")
+    if o.agy_footer:
+        o.expect_agy = True
     if extra:
         p.error("unrecognized arguments: " + " ".join(extra))
     if o.stable_wait is None:

@@ -44,6 +44,7 @@ class SpawnDeliveryTests(unittest.TestCase):
         # Only --help may run (the --no-daemon probe); a native queue never may.
         # Help fixtures are option excerpts: 0.160.0 lists --no-daemon (style
         # new), 0.146.0 does not (old). TOP_HELP/FORK_HELP pick each style.
+        self.write(self.bin/'agy', '#!/bin/bash\nexit 0\n')
         self.write(self.bin/'codex', '''#!/bin/bash
 if [[ "${@: -1}" == --help ]]; then
     style=${TOP_HELP:-new}; [[ "$1" == fork ]] && style=${FORK_HELP:-$style}
@@ -112,7 +113,7 @@ sys.exit(status)
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_every_harness_routes_task_once_to_spawned_pane(self):
-        for agent in ['codex','claude']:
+        for agent in ['codex','claude','agy']:
             with self.subTest(agent=agent):
                 self.log.unlink(missing_ok=True)
                 result=self.launch(agent)
@@ -128,12 +129,14 @@ sys.exit(status)
                 commands=[json.loads(line)[0] for line in (self.root/'tmux.jsonl').read_text().splitlines()]
                 self.assertFalse(set(commands)&{'load-buffer','paste-buffer','send-keys'})
 
-    def test_unsupported_agy_task_rejected_before_window(self):
-        result=self.launch('agy')
-        self.assertNotEqual(result.returncode,0)
-        self.assertIn('launch without a prompt',result.stderr)
-        self.assertFalse((self.root/'tmux.jsonl').exists())
-        self.assertEqual(self.messages(),[])
+    def test_agy_model_and_receipt_target(self):
+        self.write(self.bin/'agy', '#!/bin/bash\n[[ "$1" == models ]] || exit 2\nprintf "gemini-4-neon-high\\tGemini 4 Neon (High)\\n"\n')
+        result = self.launch('agy', extra=['--model', 'gemini-4-neon-high'])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(shlex.split((self.root/'launch').read_text()), [str(self.bin/'agy'),'--model','gemini-4-neon-high'])
+        args = self.messages()[0]['args']
+        self.assertIn('--expect-agy', args)
+        self.assertEqual(args[args.index('--agy-footer')+1], 'Gemini 4 Neon · high')
 
     def test_no_prompt_needs_no_message_or_transcript(self):
         self.assertEqual(self.launch('agy',task=False).returncode,0)
@@ -227,6 +230,7 @@ sys.exit(status)
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn('-m chosen-model',(self.root/'launch').read_text())
         (self.root/'tmux.jsonl').unlink()
+        self.write(self.bin/'agy', '#!/bin/bash\nexit 0\n')
         for agent,extra in [('claude',['--codex-bin','codex']),('agy',['--model','bad']),('codex',['--trust']),
                             ('claude',['--fork-session',PARENT])]:
             with self.subTest(agent=agent,extra=extra):

@@ -175,6 +175,60 @@ def deliver(t, **kw):
         return m.Sender(t, SimpleNamespace(**o), t.payload, path, t.clock, t.sleep).deliver()
 
 
+class AgyTerminal(Terminal):
+    def __init__(self, *, footer="Gemini 4 Neon · high", **kwargs):
+        super().__init__(**kwargs)
+        self.footer = footer
+        self.command = "agy"
+        self.old = ""
+        self.receipt_visible = True
+
+    def frame(self):
+        width = 80
+        rule = "\x1b[90m" + "─"*width
+        history_rule = "\x1b[90m" + "─"*60 + "\x1b[39m"
+        transcript = self.old
+        hint = "" if self.draft else "? for shortcuts"
+        if self.submitted and self.receipt_visible:
+            if self.queued:
+                transcript += "\x1b[90m▸ " + self.submitted + " (alt+m to send immediately)\x1b[39m\n"
+                hint = "  Press up to edit queued messages"
+            else:
+                transcript += history_rule + "\n\x1b[1m\x1b[34m> " + self.submitted + "\x1b[0m\n"
+        prefix = transcript + rule + "\n"
+        prompt = "\x1b[94m>\x1b[39m" + (" " + self.draft if self.draft else "")
+        raw = prefix + prompt + "\n" + rule + "\n" + hint + "\x1b[39m    \x1b[2m" + self.footer + "\n"
+        return m.Frame(raw, 2+len(self.draft), len(prefix.splitlines()), raw, width, 24, self.command)
+
+
+class AgySenderTests(unittest.TestCase):
+    def test_exact_native_submit_and_queue(self):
+        for queued in (False, True):
+            terminal = AgyTerminal(queued=queued)
+            result = deliver(terminal, expect_agy=True, agy_footer=terminal.footer)
+            self.assertEqual(result["receipt"], "queued" if queued else "submitted")
+            self.assertEqual(terminal.actions, ["paste", "Enter"])
+
+    def test_draft_model_and_process_refusals(self):
+        for terminal in (AgyTerminal(draft="unsent"), AgyTerminal(footer="Gemini 4 Neon · low"), AgyTerminal()):
+            if not terminal.draft and terminal.footer.endswith("high"):
+                terminal.command = "sh"
+            with self.assertRaises(m.DeliveryError):
+                deliver(terminal, expect_agy=True, agy_footer="Gemini 4 Neon · high")
+            self.assertEqual(terminal.actions, [])
+
+    def test_missing_or_stale_receipt_never_retries_enter(self):
+        hidden = AgyTerminal()
+        hidden.receipt_visible = False
+        stale = AgyTerminal()
+        stale.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        for terminal in (AgyTerminal(dropped=1), hidden, stale):
+            with self.assertRaises(m.DeliveryError) as raised:
+                deliver(terminal, expect_agy=True)
+            self.assertEqual(raised.exception.reason, "receipt-timeout")
+            self.assertEqual(terminal.actions, ["paste", "Enter"])
+
+
 class DeliveryTests(unittest.TestCase):
     def test_literal_and_typed_modes_conflict_before_input(self):
         t = ClaudeExitTerminal()
@@ -1711,7 +1765,7 @@ class DiagnosticTests(unittest.TestCase):
             with self.subTest(width=width):
                 def run(*args):
                     if args[0] == 'display-message':
-                        return '2:0:' + width + ':3:0\n'
+                        return '2:0:' + width + ':3:0:codex\n'
                     return '› synthetic\n\n  Any model · branch\n'
                 tmux.run = run
                 frame = tmux.frame()
