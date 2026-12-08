@@ -1,0 +1,20 @@
+id: qualify-formal-agy-subscription
+title: Qualify native subscription authentication for isolated Gemini review
+desc: Qualify isolated formal review on the native subscription backend with synthetic
+  authentication and fresh and resumed request evidence. Verify the dedicated reviewer
+  rule, exclude operator and project instructions, and preserve session identity and
+  per-call usage. Keep the formal subscription seat empty before inference until this
+  evidence exists.
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-08T22:43:33-00:00
+references: []
+log_events:
+- time: 2026-12-08T22:43:33-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
