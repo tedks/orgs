@@ -6,6 +6,7 @@ py_test(
     data = [
         "agent-query.sh",
         "agy-metered.py",
+        "agy-reviewer-rule.md",
     ],
     main = "test-agy-metered.py",
 )

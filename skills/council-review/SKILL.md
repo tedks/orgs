@@ -59,10 +59,10 @@ whatever the CLI is called — a Gemini CLI host owns the `agy` seat.
 
 | Host you are running as | Your own seat — **native subagent** | Foreign seats — **`/ask-agent`** |
 |-------------------------|-------------------------------------|----------------------------------|
-| Claude Code (Anthropic) | Claude, via the `Agent` tool with `model: opus` | `/ask-agent codex -m gpt-6-sol` + `/ask-agent agy` |
-| Codex CLI (OpenAI)      | Codex, via `multi_agent` with `model: gpt-6-sol` | `/ask-agent claude -m opus` + `/ask-agent agy` |
+| Claude Code (Anthropic) | Claude, via the `Agent` tool with `model: opus` | `/ask-agent codex -m gpt-6-sol` + the isolated Google invocation below |
+| Codex CLI (OpenAI)      | Codex, via `multi_agent` with `model: gpt-6-sol` | `/ask-agent claude -m opus` + the isolated Google invocation below |
 | Antigravity / Gemini CLI (Google) | agy, via its own Lead-tier in-process delegation if it has one — otherwise the inline fallback below | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` |
-| a host from a fourth provider | your own provider's Lead-tier native subagent — a **fourth** seat | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` + `/ask-agent agy` |
+| a host from a fourth provider | your own provider's Lead-tier native subagent — a **fourth** seat | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` + the isolated Google invocation below |
 
 The same thing as an algorithm, for a host the table does not name:
 
@@ -236,62 +236,39 @@ Then, per seat:
 |------|----------------------------------|-------------------------------|
 | Claude | native subagent (Claude Code: `Agent` tool, `model: opus`) given `$PROMPT_FILE`, told it has tools and project context and should read the post-change files (at the pinned head, for a formal round) | `/ask-agent claude -m opus --prompt-file "$FOREIGN_FILE"` |
 | Codex | native subagent (Codex CLI: `multi_agent`, `model: gpt-6-sol`) given `$PROMPT_FILE`, same instruction | `/ask-agent codex -m gpt-6-sol --prompt-file "$FOREIGN_FILE"` — **from a trusted directory**: any git repo (the worktree), or a directory trusted in Codex's config. `codex exec` refuses to start anywhere else — `-d /tmp`, or a non-repo scratch dir, fails with "Not inside a trusted directory" and you get no review |
-| agy | in-process delegation if it has one, else inline (see Rule 1) — given `$PROMPT_FILE` | `/ask-agent agy -d /tmp --prompt-file "$FOREIGN_FILE"` — `-d /tmp` is **required** here and only here, see below |
+| agy | in-process delegation if it has one, else inline (see Rule 1) — given `$PROMPT_FILE` | Use the isolated Google invocation below |
 
-`-d` is a plain working-directory option in `agent-query.sh`, valid for every
-agent; it is the two CLIs' behaviour that differs. agy needs a neutral cwd so
-nothing invites exploration; codex needs a trusted one. claude is indifferent,
-so leave it off.
+For a foreign Google seat, pass the complete frozen foreign prompt to the
+isolated reviewer:
 
-For a metered foreign Google seat, supply the same frozen foreign review prompt to
-`agent-query.sh agy --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"`.
+```sh
+agent-query.sh agy --agy-reviewer --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"
+```
+
 The reviewed host policy selects the explicit Lead-tier Gemini model. Use
-`--agy-route key` for explicitly authorized key dispatch. The adapter creates
-the neutral directory itself. Pass the complete diff and review instructions
-inline. Checkout access belongs to a separate host-qualified surface. Keep
-numeric usage in the private call receipt and record the actual model in the
-seat record. A nonzero exit, unknown usage, changed identity or tool activity
-leaves the seat empty. Never dispatch a second transport for an ambiguous call.
-A warm round must keep the verified model, route and conversation. A new seat
-starts with the whole frozen diff.
+`--agy-route key` for explicitly authorized key dispatch. The quota probe
+reads account usage without the prompt or a key. If it selects subscription,
+leave the seat EMPTY until isolated subscription authentication is qualified.
+An unknown quota reading also leaves the seat EMPTY.
 
-> **For the legacy agy invocation above:** Headless agy has no usable tool access: the
-> `command` permission cannot be prompted for in headless mode and is
-> auto-denied, so `gh pr diff`, `git`, `cat` — anything but reading the one
-> staged prompt file — will fail. See ditz `agy-headless-command-permission`;
-> granting it is an operator decision and is deliberately not part of the
-> tooling.
->
-> The denial shows up in one of two ways, and **neither is review content**:
-> the *hard* shape produces no output at all, while the *soft* shape puts the
-> denial text on stdout, where it looks superficially like a reply. ask-agent
-> retries once and normally absorbs both — so if that text ever does reach you,
-> read it as the flake, not as agy's opinion of the diff.
->
-> So for **every** agy review: put the complete diff *in the prompt*, tell it
-> explicitly not to run commands or fetch anything, and run it from a neutral
-> directory so nothing in the cwd invites exploration:
->
-> ```bash
-> /ask-agent agy -d /tmp --prompt-file "$FOREIGN_FILE"
-> ```
->
-> and open the prompt with a line like: *"Everything you need is in this
-> prompt. Do not run any commands and do not fetch anything — review only what
-> is written below."*
+The launcher supplies a dedicated diff-only rule and an isolated native
+profile. The older unmarked metered forms also use this profile. An older
+unmetered Google invocation leaves the seat EMPTY. Provide complete review
+instructions and diff inline. Keep numeric
+usage in the private call receipt and record the actual model in the seat
+record. A nonzero exit, unknown usage, changed identity, or tool activity
+leaves the seat EMPTY. Never switch transports after an ambiguous submission.
+A warm round must keep the verified reviewer profile, model, route, and
+conversation. A new seat starts with the whole frozen diff.
 
 #### Worked example: a Claude Code host
 
 Concurrently: (1) own seat — `Agent` tool with `$PROMPT_FILE` and the
 "you have project context, read the files" instruction; (2) foreign —
 `/ask-agent codex -m gpt-6-sol --prompt-file "$FOREIGN_FILE"` from the worktree; (3)
-foreign — `/ask-agent agy -d /tmp --prompt-file "$FOREIGN_FILE"`. A Codex host
-swaps (1) for its built-in subagent and (2) for `/ask-agent claude -m opus
---prompt-file "$FOREIGN_FILE"`; any other host applies the matrix.
-
-Reading the staged prompt file is the *one* tool agy is permitted (that is
-what `--add-dir` grants); anything else is auto-denied and costs you the whole
-review.
+foreign — the isolated Google invocation above. A Codex host swaps (1) for
+its built-in subagent and (2) for `/ask-agent claude -m opus --prompt-file
+"$FOREIGN_FILE"`. Other hosts apply the matrix.
 
 ### Step 4: Present the council's findings
 

@@ -1,7 +1,8 @@
 """One native agy invocation in a neutral workspace, with private call accounting."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ COUNTERS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_toke
 MODEL = re.compile(r"gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)")
 SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
+REVIEW_PROFILE = "formal-review-v1"
 
 
 class Refused(Exception):
@@ -98,7 +100,7 @@ def reserve_session(root, sessions, sid, resume, binding, call):
         if resume:
             previous = load_binding(sessions, sid)
             if any(previous.get(k) != v for k, v in binding.items()) or "turns" not in previous:
-                raise Refused("resume requires an idle verified route and model")
+                raise Refused("resume requires an idle verified route, model, and profile")
             prior_call = previous.get("call")
             if not isinstance(prior_call, str) or not SID.fullmatch(prior_call):
                 raise Refused("missing completed call binding")
@@ -216,10 +218,11 @@ def read_turn(data, sid, previous, receipt):
     return result["response"], {"turns": result["num_turns"], "last_step": last_step, "usage": aggregate}
 
 
-def run(policy, model, resume, sid_tmp, sid_file):
+def run(policy, model, resume, sid_tmp, sid_file, reviewer):
     if not MODEL.fullmatch(model) or (resume and not SID.fullmatch(resume)):
         raise Refused("explicit Gemini model and valid conversation identity required")
-    if policy not in {"key", "quota"}:
+    if (policy not in ({"key", "quota", "subscription"} if reviewer else {"key", "quota"})
+            or reviewer not in {"", "1"}):
         raise Refused("unknown metering policy")
     path = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"ask-agent-agy"
     with private_dir(path) as root:
@@ -228,12 +231,45 @@ def run(policy, model, resume, sid_tmp, sid_file):
             info = os.fstat(sessions)
             if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise Refused("private sessions directory required")
-            return run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path)
+            return run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer)
         finally:
             os.close(sessions)
 
 
-def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
+def reviewer_agent():
+    rule = Path(__file__).with_name("agy-reviewer-rule.md").read_bytes()
+    return (b"---\nname: formal-diff-review\ndescription: Review supplied text.\nmainAgent: true\n"
+            b"subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
+            b"inheritScopes: none\n---\n" + rule)
+
+
+def prepare_reviewer(profile, agent):
+    workspace = profile/"workspace"
+    with private_dir(profile) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if not workspace.exists() and not workspace.is_symlink():
+            # Native resume can rediscover ancestor context if its saved workspace
+            # disappeared. Keep this workspace alongside the native session store.
+            with tempfile.TemporaryDirectory(prefix=".workspace-", dir=profile) as staging:
+                git = Path(staging)/".git"
+                git.mkdir()
+                (git/"HEAD").write_text("ref: refs/heads/review\n", encoding="utf-8")
+                (git/"refs").mkdir()
+                (git/"objects").mkdir()
+                profiles = Path(staging)/".agents/agents"
+                profiles.mkdir(parents=True)
+                (profiles/"formal-diff-review.md").write_bytes(agent)
+                os.rename(staging, workspace)
+                os.fsync(directory)
+        info = workspace.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Refused("private native reviewer workspace required")
+        if (workspace/".agents/agents/formal-diff-review.md").read_bytes() != agent:
+            raise Refused("formal reviewer profile changed")
+    return workspace
+
+
+def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer):
     binary = shutil.which("agy")
     if not binary or not Path(binary).is_absolute():
         raise Refused("trusted absolute agy executable required")
@@ -241,6 +277,7 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
     # proxy, ADC and unrelated secret variables do not cross this boundary.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                        "XDG_STATE_HOME", "SSL_CERT_FILE", "LANG") if k in os.environ}
+    quota_env = env.copy()
     try:
         prompt = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError:
@@ -251,13 +288,30 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
     record = call + ".json"
     receipt = dict(version=1, call=call, policy=policy, model=model, route=None,
                    status="preflight", usage=None, cli_exit=None, exit=None)
+    if reviewer:
+        receipt["profile"] = REVIEW_PROFILE
     save(root, record, receipt)
     print("ask-agent: call " + call, file=sys.stderr)
     reserved_resume = None
     try:
-        with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
+        if policy == "subscription":
+            receipt["route"] = "subscription"
+            raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+        if reviewer:
+            profile = path/REVIEW_PROFILE
+            agent_spec = reviewer_agent()
+            receipt["profile_sha256"] = hashlib.sha256(agent_spec).hexdigest()
+            workspace = prepare_reviewer(profile, agent_spec)
+            env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
+                       XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),
+                       XDG_CACHE_HOME=str(profile/"cache"))
+            workdir = nullcontext(workspace)
+        else:
+            workdir = tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path)
+        with workdir as cwd:
             if policy == "quota":
-                probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                # Native account discovery stays with the operator. The probe has no prompt or key.
+                probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=quota_env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
                 if probe.returncode:
                     raise Refused("quota probe failed")
@@ -265,20 +319,33 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
             else:
                 route = "key"
             receipt["route"] = route
-            binding = {"route": route, "model": model}
-            if route == "key":
-                if not os.environ.get("GEMINI_API_KEY"):
-                    raise Refused("missing environment credential")
-                env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
+            if reviewer and route == "subscription":
+                raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+            binding = {"route": route, "model": model, "profile": receipt.get("profile")}
+            if reviewer:
+                binding["profile_sha256"] = receipt["profile_sha256"]
+            key = os.environ.get("GEMINI_API_KEY") if route == "key" else None
+            if route == "key" and not key:
+                raise Refused("missing environment credential")
             settings = dict(modelProvider="gemini" if route == "key" else "", toolPermission="strict",
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
-            agent = "prompt-review"
-            profiles = Path(cwd)/".agents/agents"
-            profiles.mkdir(parents=True)
-            (profiles/(agent + ".md")).write_text(
-                "---\nname: prompt-review\ndescription: Review supplied text.\nmainAgent: true\n"
-                "subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
-                "---\nUse the supplied text only. Return your answer directly.\n")
+            if reviewer:
+                agent = "formal-diff-review"
+                version = subprocess.run([binary, "--version"], cwd=cwd, env=env,
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, timeout=15)
+                if version.returncode or version.stdout.strip() != b"1.5.26":
+                    raise Refused("formal review requires qualified agy 1.5.26")
+            else:
+                agent = "prompt-review"
+                profiles = Path(cwd)/".agents/agents"
+                profiles.mkdir(parents=True)
+                (profiles/(agent + ".md")).write_text(
+                    "---\nname: prompt-review\ndescription: Review supplied text.\nmainAgent: true\n"
+                    "subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
+                    "---\nUse the supplied text only. Return your answer directly.\n")
+            if key:
+                env["GEMINI_API_KEY"] = key
             args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:

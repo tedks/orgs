@@ -25,7 +25,9 @@ when you want a second opinion from a different agent (Claude, Codex, Antigravit
 
 ## Options
 
-- `-d, --dir <dir>`: Set working directory for the agent
+- `-d, --dir <dir>`: Set working directory for the agent. Metered agy manages its own workspace.
+- `--agy-operator`: Opt into ordinary headless agy discovery and operator sessions.
+- `--agy-reviewer`: Explicitly select the isolated formal agy profile. This is also the default for metered agy.
 - `-m, --model <model>`: Specify model (agent-specific)
 - `-f, --prompt-file <file>`: Read prompt from a file instead of inline (use for
   large prompts to avoid ARG_MAX limits at the caller-to-script boundary)
@@ -41,10 +43,11 @@ when you want a second opinion from a different agent (Claude, Codex, Antigravit
 
 ## Metered Google calls
 
-With agy 1.5.26, choose a route **before** sending the prompt:
+For an ordinary headless agy call with metering, select the operator context
+and choose a route **before** sending the prompt:
 
 ```sh
-agent-query.sh agy --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
+agent-query.sh agy --agy-operator --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
 ```
 
 Put all options before a positional prompt. Both modes require an explicit supported Gemini model and use a new neutral working directory. Supply reviewer rules and skills through the trusted host profile. The launcher sends one JSON user message over stdin. It accepts only a complete, strictly permissioned native text result for the selected model and conversation.
@@ -54,6 +57,35 @@ Put all options before a positional prompt. Both modes require an explicit suppo
 - Resume with `-r "$id"` only on the same verified model and route. If that binding is unavailable, a fresh council seat needs the complete frozen diff and a recorded continuity reset.
 - Stdout carries the answer. Stderr identifies the call. Its mode-0600 JSON receipt lives under `${XDG_STATE_HOME:-$HOME/.local/state}/ask-agent-agy/<call>.json` and records the selected route, model, native exit, adapter outcome, and current-call input/output/thinking/cache-read/total token counts. Missing evidence is JSON null. A verified conversation ID links the private receipt to the session. A pending binding names the call that owns it. When present, `reported_session_usage` holds the native cumulative reading even if per-turn attribution fails. Use a canonical state directory without symlink components, under operator-controlled ancestry. The route field identifies the native provider setting. agy does not echo a billing account identifier. Qualify the installed binary and trusted host profile against the intended provider before deployment. A submitted receipt with unknown outcome may already have incurred usage and holds that conversation against another dispatch. Native conversation storage follows the host's agy policy.
 - Checkout tools are a separate host capability. Qualify an immutable read-only tree, isolated home and process environment, and host-owned credential and command approval before using that surface. Metered calls reject `--dir` and keep tools closed. A working directory alone provides no confinement.
+
+### Formal Google reviewer
+
+Formal isolation is the default for metered agy calls, including existing
+unmarked `--agy-route key` and `--agy-route quota` calls. Use
+`--agy-reviewer` to make the intent explicit:
+
+```sh
+agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
+```
+
+The qualified agy 1.5.26 launcher supplies a dedicated frozen-diff rule in a
+generated workspace and keeps native conversations in the private
+`formal-review-v1` home under the ask-agent state directory. Use the same
+state directory, model, and route when resuming. Session receipts bind the
+formal profile and policy digest. Start with the whole frozen diff when
+making a fresh seat.
+
+Legacy unmetered headless calls require explicit `--agy-operator` to dispatch.
+Use it for ordinary project and global discovery and for resuming ordinary
+agy sessions. Direct native `agy` invocation retains its regular discovery.
+
+Use `--agy-route key` only with explicit authorization. It uses the native
+Gemini API provider with the environment key. `quota` queries native account
+usage without the prompt or key. An exhausted quota can select the isolated
+key route. `--agy-route subscription` and a quota result selecting
+subscription leave the seat EMPTY until isolated native subscription
+authentication is qualified. Keep the formal state directory dedicated to the
+launcher.
 
 ## Instructions
 
@@ -108,10 +140,10 @@ Report the response back to the user.
 /ask-agent codex -d ./src "Explain what the auth module does"
 
 # Ask agy (Antigravity CLI) for a summary
-/ask-agent agy "Summarize this codebase"
+/ask-agent agy --agy-operator "Summarize this codebase"
 
 # Ask agy with a specific model (see `agy models` for available names)
-/ask-agent agy -m <model> "Review this architecture"
+/ask-agent agy --agy-operator -m <model> "Summarize this architecture"
 
 # Use a prompt file for large prompts (avoids ARG_MAX)
 /ask-agent codex --prompt-file /tmp/review-prompt.txt

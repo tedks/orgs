@@ -51,7 +51,7 @@
 #   agent-query.sh claude "Explain this error"
 #   agent-query.sh codex -d ./project "Review the auth module"
 #   agent-query.sh codex --model o3 "Optimize this function"
-#   agent-query.sh agy "Summarize this codebase"
+#   agent-query.sh agy --agy-operator "Summarize this codebase"
 #   agent-query.sh claude --prompt-file /tmp/review-prompt.txt
 #   agent-query.sh codex --session-id-file /tmp/sid "Round 1: review this diff"
 #   agent-query.sh codex --resume "$(cat /tmp/sid)" "Round 2: re-check your findings"
@@ -63,7 +63,9 @@ usage() {
     echo "       agent-query.sh <agent> [options] --prompt-file <file>" >&2
     echo "Agents: claude, codex, agy" >&2
     echo "Options:" >&2
-    echo "  --agy-route key|quota         Use one metered, prompt-only Google call" >&2
+    echo "  --agy-route key|quota|subscription  Select the metered Google route" >&2
+    echo "  --agy-reviewer                Isolate a formal Google review (metered default)" >&2
+    echo "  --agy-operator                Use ordinary agy discovery and operator sessions" >&2
     echo "  -d, --dir <dir>              Set working directory" >&2
     echo "  -m, --model <model>          Specify model" >&2
     echo "  -f, --prompt-file <file>     Read prompt from file" >&2
@@ -82,6 +84,7 @@ shift
 # Parse options
 dir=""
 agy_route=""
+agy_context=""
 model=""
 prompt_file=""
 resume=""
@@ -91,9 +94,14 @@ session_id_file_given=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --agy-route)
-            [[ "$agent" == agy && -z "$agy_route" && ( "${2:-}" == key || "${2:-}" == quota ) ]] || usage
+            [[ "$agent" == agy && -z "$agy_route" && ( "${2:-}" == key || "${2:-}" == quota || "${2:-}" == subscription ) ]] || usage
             agy_route="$2"
             shift 2
+            ;;
+        --agy-reviewer|--agy-operator)
+            [[ "$agent" == agy && -z "$agy_context" ]] || usage
+            agy_context="${1#--agy-}"
+            shift
             ;;
         -d|--dir)
             dir="$2"
@@ -132,6 +140,19 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+agy_reviewer=""
+if [[ "$agent" == agy ]]; then
+    if [[ "$agy_context" == operator ]]; then
+        [[ "$agy_route" != subscription ]] || usage
+    else
+        if [[ -z "$agy_route" ]]; then
+            echo "Error: formal agy requires --agy-route key, quota, or subscription. Use --agy-operator for ordinary headless agy." >&2
+            exit 1
+        fi
+        agy_reviewer=1
+    fi
+fi
 
 # A session id reaches argv of the downstream CLI, so it is checked before it
 # gets there rather than trusted. Nothing here is about shell injection -- every
@@ -477,7 +498,7 @@ if [[ -n "$agy_route" ]]; then
     [[ -z "$dir" ]] || { warn "Error: metered agy does not accept --dir"; exit 1; }
     helper="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agy-metered.py"
     arm_signal_forwarding
-    python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" "$session_id_file" < "$prompt_file" &
+    python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" "$session_id_file" "$agy_reviewer" < "$prompt_file" &
     wait_forwarding_signals "$!"
     if (( status != 0 )) && [[ -n "$sid_tmp" && ( -s "$sid_tmp" || ! -e "$sid_tmp" ) ]]; then
         # The adapter may have renamed its scratch before a late output failure.
