@@ -243,7 +243,19 @@ agent; it is the two CLIs' behaviour that differs. agy needs a neutral cwd so
 nothing invites exploration; codex needs a trusted one. claude is indifferent,
 so leave it off.
 
-> **agy cannot fetch anything.** Headless agy has no usable tool access: the
+For a metered foreign Google seat, supply the same frozen foreign review prompt to
+`agent-query.sh agy --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"`.
+The reviewed host policy selects the explicit Lead-tier Gemini model. Use
+`--agy-route key` for explicitly authorized key dispatch. The adapter creates
+the neutral directory itself. Pass the complete diff and review instructions
+inline. Checkout access belongs to a separate host-qualified surface. Keep
+numeric usage in the private call receipt and record the actual model in the
+seat record. A nonzero exit, unknown usage, changed identity or tool activity
+leaves the seat empty. Never dispatch a second transport for an ambiguous call.
+A warm round must keep the verified model, route and conversation. A new seat
+starts with the whole frozen diff.
+
+> **For the legacy agy invocation above:** Headless agy has no usable tool access: the
 > `command` permission cannot be prompted for in headless mode and is
 > auto-denied, so `gh pr diff`, `git`, `cat` — anything but reading the one
 > staged prompt file — will fail. See ditz `agy-headless-command-permission`;

@@ -39,6 +39,22 @@ when you want a second opinion from a different agent (Claude, Codex, Antigravit
   fails before reaching an agent (a typo'd agent name, a bad `--dir`, a
   rejected id) leaves whatever was there **untouched**.
 
+## Metered Google calls
+
+With agy 1.5.26, choose a route **before** sending the prompt:
+
+```sh
+agent-query.sh agy --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
+```
+
+Put all options before a positional prompt. Both modes require an explicit supported Gemini model and use a new empty working directory. Supply reviewer rules and skills through the trusted host profile. The launcher sends one JSON user message over stdin. It accepts only a complete, strictly permissioned native text result for the selected model and conversation.
+
+- `key` selects the Gemini API. The operator supplies `GEMINI_API_KEY` in the process environment. The adapter uses agy's session-only provider setting and standard service endpoint.
+- `quota` first reads `agy usage --json` with the key removed. An active Gemini bucket at zero with a future reset selects the key. Available Gemini quota selects the subscription. Unknown quota stops before model dispatch. Changing routes after a failed or ambiguous submission could spend twice.
+- Resume with `-r "$id"` only on the same verified model and route. If that binding is unavailable, a fresh council seat needs the complete frozen diff and a recorded continuity reset.
+- Stdout carries the answer. Stderr identifies the call. Its mode-0600 JSON receipt lives under `${XDG_STATE_HOME:-$HOME/.local/state}/ask-agent-agy/<call>.json` and records the selected route, model, native exit, adapter outcome, and current-call input/output/thinking/cache-read/total token counts. Missing evidence is JSON null. A submitted receipt with unknown outcome may already have incurred usage. Native conversation storage follows the host's agy policy.
+- Checkout tools are a separate host capability. Qualify an immutable read-only tree, isolated home and process environment, and host-owned credential and command approval before using that surface. Metered calls reject `--dir` and keep tools closed. A working directory alone provides no confinement.
+
 ## Instructions
 
 When this skill is invoked, **always pass the prompt via a temp file** to avoid
