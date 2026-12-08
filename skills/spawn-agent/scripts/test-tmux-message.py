@@ -233,6 +233,20 @@ class AgySenderTests(unittest.TestCase):
                 deliver(terminal, expect_agy=True, agy_footer="Gemini 4 Neon · high")
             self.assertEqual(terminal.actions, [])
 
+    def test_existing_queue_can_move_to_history_during_send(self):
+        terminal = AgyTerminal(queued=True)
+        terminal.submitted = terminal.payload
+        press = terminal.keys
+
+        def drain_existing_queue(*keys):
+            press(*keys)
+            terminal.queued = False
+
+        terminal.keys = drain_existing_queue
+        with self.assertRaisesRegex(m.DeliveryError, 'receipt-timeout'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
     def test_missing_or_stale_receipt_never_retries_enter(self):
         hidden = AgyTerminal()
         hidden.receipt_visible = False

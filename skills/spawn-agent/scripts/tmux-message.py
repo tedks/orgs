@@ -1368,8 +1368,11 @@ class Sender:
                 return {"status": "delivered", "receipt": "command", "enters": self.enters}
             # A collapsed receipt is usable only if the same marker was seen
             # in this attempt's input. Existing marker history is in baseline.
+            # A pre-existing agy queue item can become a submitted row while
+            # this send is in flight. Either earlier role makes attribution unsafe.
+            old_agy_task = self.agy and any(baseline[(role, self.agy_text)] for role in ("queued", "submitted"))
             for kind in ("submitted", "queued"):
-                if self.agy and (not empty_composer(frame, current) or baseline[(kind, self.agy_text)]):
+                if self.agy and (not empty_composer(frame, current) or old_agy_task):
                     continue
                 if not literal and self.enters and any(receipt[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                     if self.diagnostic is not None:
