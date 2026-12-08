@@ -482,8 +482,8 @@ def agy_records(frame, inp):
         user = AGY_USER.fullmatch(rows[i])
         if user and styles.strip_ansi(rows[i-1]) == transcript_rule:
             parts = [user[1]]
-            for row in rows[i+1:top]:
-                cont = AGY_CONT.fullmatch(row)
+            for j in range(i+1, top):
+                cont = AGY_CONT.fullmatch(rows[j])
                 if not cont:
                     break
                 parts.append(cont[1])
@@ -1497,9 +1497,9 @@ def deliver_locked(sender):
         result = sender.deliver()
     except (DeliveryError, OSError, subprocess.SubprocessError) as error:
         if sender.attempt is not None:
-            if not sender.pasted or sender.enter_confirmed:
+            if not sender.pasted or (sender.enter_confirmed and not sender.agy):
                 # A known Enter restores the existing pending-file ambiguity
-                # path. The journal only blocks possible stranded pastes.
+                # path for other clients. Agy holds every unconfirmed submission.
                 try:
                     if sender.enter_confirmed:
                         sender.path = private_pending(sender.payload)
@@ -1517,7 +1517,7 @@ def deliver_locked(sender):
                     sender.journal.write_record(sender.attempt, "outcome", {
                         "status": "ambiguous", "enters": sender.enters,
                         "submit_not_attempted": sender.enters == 0,
-                        "enter_confirmed": False,
+                        "enter_confirmed": sender.enter_confirmed,
                         "reason": error.reason if isinstance(error, DeliveryError) else "tmux-operation-failed",
                     })
                 except OSError:
@@ -1616,7 +1616,7 @@ def main():
             if pasted and sender.attempt is not None:
                 if path is None:
                     path = sender.attempt / "message"
-                if not sender.enter_confirmed:
+                if sender.agy or not sender.enter_confirmed:
                     result["attempt_id"] = sender.attempt.name
         try:
             result["pending_file"] = str(path if path is not None else private_pending(payload))

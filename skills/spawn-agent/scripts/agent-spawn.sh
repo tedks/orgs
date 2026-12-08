@@ -247,8 +247,8 @@ if [[ "$agent" == agy ]]; then
         if [[ -n "$prompt_file" || -n "$prompt" ]]; then
             label_re='^(.+) [(](Low|Medium|High|XHigh|Max)[)]$'
             [[ "$label" =~ $label_re ]] || { echo "Error: unsupported agy model footer" >&2; exit 1; }
-            effort=${BASH_REMATCH[2]}
-            agy_guard+=(--agy-footer "${BASH_REMATCH[1]} · ${effort,,}")
+            effort=$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[2]}")
+            agy_guard+=(--agy-footer "${BASH_REMATCH[1]} · $effort")
         fi
     fi
 fi

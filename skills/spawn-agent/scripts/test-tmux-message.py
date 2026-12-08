@@ -1432,6 +1432,19 @@ class PasteJournalTests(unittest.TestCase):
         self.assertEqual((code, result['enters'], result['submit_not_attempted']), (3, 1, False))
         self.assertEqual(self.command('--unresolved')[1][0]['outcome']['enters'], 1)
 
+    def test_agy_confirmed_enter_without_receipt_blocks_next_send(self):
+        terminal = AgyTerminal()
+        terminal.receipt_visible = False
+        code, result = self.send(terminal)
+        self.assertEqual((code, result['reason'], terminal.actions),
+                         (3, 'receipt-timeout', ['paste', 'Enter']))
+        record, = self.command('--unresolved')[1]
+        self.assertTrue(record['outcome']['enter_confirmed'])
+        retry = AgyTerminal(payload='Another task')
+        code, blocked = self.send(retry)
+        self.assertEqual((code, blocked['blocking_attempt_id'], retry.actions),
+                         (2, result['attempt_id'], []))
+
     def test_confirmed_enter_timeout_does_not_block_new_send(self):
         t = Terminal(dropped=2)
         code, result = self.send(t)
