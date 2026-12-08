@@ -15,17 +15,19 @@ FIXTURE = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
 from pathlib import Path
 home = Path.home()
-scenario = (home/"scenario").read_text()
+operator = Path(__file__).resolve().parent
+scenario = (operator/"scenario").read_text()
 args = sys.argv[1:]
 def emit(event):
     print(json.dumps(event), flush=True)
 def log(kind):
-    with (home/"events").open("a") as f:
+    with (operator/"events").open("a") as f:
         print(kind, file=f)
 def require(value):
     if not value:
         sys.exit(99)
 if args == ["usage", "--json"]:
+    require(home == operator)
     require("GEMINI_API_KEY" not in os.environ)
     log("probe")
     buckets = [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0,
@@ -42,6 +44,14 @@ if args == ["usage", "--json"]:
     emit({"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":buckets}]}},
           "status":"SUCCESS"})
     sys.exit()
+if args == ["--version"]:
+    require("GEMINI_API_KEY" not in os.environ)
+    require(home != operator and Path.cwd() == home)
+    require(not any(var.startswith("XDG_") for var in os.environ))
+    with (operator/"versions").open("a") as f:
+        print("version", file=f)
+    print("1.5.27" if scenario == "version" else "1.5.26")
+    sys.exit()
 log("init")
 model = args[args.index("--model")+1]
 agent = args[args.index("--agent")+1]
@@ -54,6 +64,25 @@ require(spec["toolPermission"] == "strict" and "command(*)" in spec["permissions
 require(Path(".agents/agents", agent+".md").is_file())
 resume = "--conversation" in args
 sid = args[args.index("--conversation")+1] if resume else str(uuid.uuid4())
+if agent == "formal-diff-review":
+    require(home != operator and Path.cwd().parent == home)
+    require(all(Path(os.environ["XDG_"+kind+"_HOME"]).parent == home
+                for kind in ("CONFIG", "DATA", "STATE", "CACHE")))
+    require(not (home/".gemini/config/GEMINI.md").exists())
+    require(not (home/".agents/skills/probe/SKILL.md").exists())
+    require((Path(".git")/"HEAD").is_file())
+    require("Formal frozen-diff review" in Path(".agents/agents", agent+".md").read_text())
+    memory = home/".gemini/antigravity-cli/brain/canary"
+    if resume:
+        require(memory.read_text() == sid)
+    else:
+        require(not memory.exists())
+        memory.parent.mkdir(parents=True)
+        memory.write_text(sid)
+    with (operator/"formal-workdirs").open("a") as f:
+        print(Path.cwd(), file=f)
+else:
+    require(home == operator and not Path("AGENTS.md").exists())
 emit({"event":"init","conversation_id":sid, "init":{"model":"other" if scenario=="model" else model,
       "agent":agent,"permission_mode":"strict"}})
 msg = sys.stdin.readline()
@@ -92,9 +121,10 @@ class Metered(unittest.TestCase):
         self.sid = self.home/"sid"
         self.root = self.home/"state/ask-agent-agy"
 
-    def call(self, scenario, *options, mode="key"):
+    def call(self, scenario, *options, mode="key", operator=True):
         (self.home/"scenario").write_text(scenario)
-        return subprocess.run([str(ENTRY),"agy","--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
+        context = ["--agy-operator"] if operator and "--agy-reviewer" not in options else []
+        return subprocess.run([str(ENTRY),"agy",*context,"--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
                                *options,"private prompt"],env=self.env,capture_output=True)
 
     def counts(self):
@@ -124,6 +154,193 @@ class Metered(unittest.TestCase):
                 call_id = proc.stderr.splitlines()[0].split()[-1].decode()
                 self.assertEqual(json.loads((self.root/(call_id+".json")).read_bytes())["route"],route)
         self.assertEqual(self.counts(),["probe","init","dispatch"]*2)
+
+    def test_formal_profile_resumes_without_adopting_ordinary_sessions(self):
+        global_config = self.home/".gemini/config"
+        global_config.mkdir(parents=True)
+        (global_config/"GEMINI.md").write_text("operator-only-rule")
+        skill = self.home/".agents/skills/probe"
+        skill.mkdir(parents=True)
+        (skill/"SKILL.md").write_text("operator-only-skill")
+        self.assertEqual(self.call("ok").returncode, 0)
+        ordinary = self.sid.read_text().strip()
+        self.assertNotEqual(self.call("ok", "-r", ordinary, operator=False).returncode, 0)
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        formal = self.sid.read_text().strip()
+        self.assertNotEqual(ordinary, formal)
+        self.assertNotEqual(self.call("ok", "-r", formal).returncode, 0)
+        self.assertEqual(self.call("ok", "--agy-reviewer", "-r", formal).returncode, 0)
+        self.assertEqual(self.sid.read_text().strip(), formal)
+        self.assertEqual(self.counts(), ["init", "dispatch"] * 3)
+        workdirs = (self.home/"formal-workdirs").read_text().splitlines()
+        self.assertEqual(len(workdirs), 2)
+        self.assertEqual(workdirs[0], workdirs[1])
+        self.assertTrue(Path(workdirs[0]).is_dir())
+        completed = [r for r in self.receipts() if r.get("profile") and r["status"] == "complete"]
+        self.assertEqual([r["usage"]["total_tokens"] for r in completed], [10, 10])
+        self.assertEqual({r["profile_sha256"] for r in completed}, {Path(workdirs[0]).parent.parent.name})
+        self.assertEqual({r["seat_id"] for r in completed}, {Path(workdirs[0]).parent.name})
+
+    def test_formal_fresh_seats_do_not_share_native_memory(self):
+        sids = []
+        for _ in range(2):
+            self.assertEqual(self.call("ok", operator=False).returncode, 0)
+            sids.append(self.sid.read_text().strip())
+        first, second = map(Path, (self.home/"formal-workdirs").read_text().splitlines())
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.parent.parent, second.parent.parent)
+        self.assertEqual(self.call("ok", "-r", sids[0], operator=False).returncode, 0)
+        self.assertEqual(Path((self.home/"formal-workdirs").read_text().splitlines()[-1]), first)
+        # A damaged first seat must leave the second SID and a fresh seat usable.
+        (first/".git").rename(self.home/"displaced-first-git")
+        self.assertNotEqual(self.call("ok", "-r", sids[0], operator=False).returncode, 0)
+        self.assertEqual(self.call("ok", "-r", sids[1], operator=False).returncode, 0)
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        self.assertEqual(self.counts(), ["init", "dispatch"] * 5)
+
+    def test_formal_resume_rejects_unverified_or_malformed_seat_binding(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        first = self.sid.read_text().strip()
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        second = self.sid.read_text().strip()
+        binding = self.root/"sessions"/first
+        actual = json.loads(binding.read_bytes())
+        unrelated = json.loads((self.root/"sessions"/second).read_bytes())["seat_id"]
+        for contents, diagnostic in (
+            (json.dumps(actual | {"seat_id": "../../outside"}), b"invalid formal reviewer seat binding"),
+            (json.dumps(actual | {"seat_id": unrelated}), b"invalid formal reviewer seat binding"),
+            (json.dumps({k: v for k, v in actual.items() if k != "seat_id"}), b"invalid formal reviewer seat binding"),
+            ("not JSON", b"malformed session binding or receipt"),
+            ("[]", b"malformed session binding or receipt"),
+        ):
+            with self.subTest(contents=contents):
+                binding.write_text(contents)
+                result = self.call("ok", "-r", first, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(self.counts(), ["init", "dispatch"] * 2)
+
+    def test_formal_resume_rejects_symlinked_or_malformed_receipt(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        sid = self.sid.read_text().strip()
+        receipt = next(self.root.glob("*.json"))
+        displaced = receipt.rename(self.home/"displaced-receipt")
+        receipt.symlink_to(displaced)
+        result = self.call("ok", "-r", sid, operator=False)
+        self.assertIn(b"unavailable or unsafe session binding or receipt", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        receipt.unlink()
+        displaced.rename(receipt)
+        receipt.write_text("{")
+        result = self.call("ok", "-r", sid, operator=False)
+        self.assertIn(b"malformed session binding or receipt", result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.sid.read_text().strip(), sid)
+        self.assertEqual(self.counts(), ["init", "dispatch"])
+
+    def test_formal_resume_requires_matching_policy_digest(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        sid = self.sid.read_text().strip()
+        binding = self.root/"sessions"/sid
+        previous = json.loads(binding.read_bytes())
+        previous["profile_sha256"] = "0" * 64
+        binding.write_text(json.dumps(previous))
+        proc = self.call("ok", "-r", sid, operator=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.counts(), ["init", "dispatch"])
+        self.assertEqual(self.sid.read_text().strip(), sid)
+
+    def test_formal_subscription_refuses_before_startup(self):
+        self.sid.write_text("existing\n")
+        for mode, scenario in (("subscription", "ok"), ("quota", "available")):
+            with self.subTest(mode=mode):
+                result = self.call(scenario, "--agy-reviewer", mode=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"formal subscription unavailable", result.stderr)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(self.sid.read_text(), "existing\n")
+                if mode == "subscription":
+                    self.assertFalse((self.home/"versions").exists())
+                    self.assertFalse((self.root/"formal-review-v1").exists())
+        self.assertEqual(self.counts(), ["probe"])
+        self.assertEqual((self.home/"versions").read_text().splitlines(), ["version"])
+        self.assertTrue(all(r["route"] == "subscription" and r["usage"] is None
+                            and len(r["profile_sha256"]) == 64
+                            and r["status"] == "preflight" for r in self.receipts()))
+
+    def test_formal_quota_can_select_key_before_submission(self):
+        self.assertEqual(self.call("ok", mode="quota", operator=False).returncode, 0)
+        self.assertEqual(self.counts(), ["probe", "init", "dispatch"])
+
+    def test_legacy_unmetered_review_refuses_without_startup(self):
+        prompt = self.home/"prompt"
+        prompt.write_text("private prompt")
+        self.sid.write_text("existing\n")
+        proc = subprocess.run([str(ENTRY), "agy", "-d", str(self.home), "-f", str(prompt),
+                               "-S", str(self.sid)], env=self.env, capture_output=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn(b"formal agy requires --agy-route", proc.stderr)
+        self.assertEqual(self.counts(), [])
+        self.assertEqual(self.sid.read_text(), "existing\n")
+
+    def test_formal_review_refuses_unqualified_native_version(self):
+        for mode in ("key", "quota"):
+            with self.subTest(mode=mode):
+                result = self.call("version", mode=mode, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"requires qualified agy", result.stderr)
+                self.assertFalse((self.root/"formal-review-v1").exists())
+        self.assertEqual((self.home/"versions").read_text().splitlines(), ["version", "version"])
+        self.assertEqual(self.counts(), [])
+
+    def test_formal_review_refuses_a_changed_workspace_rule(self):
+        self.assertEqual(self.call("ok", "--agy-reviewer").returncode, 0)
+        sid = self.sid.read_text().strip()
+        workspace = Path((self.home/"formal-workdirs").read_text().strip())
+        profile = workspace/".agents/agents/formal-diff-review.md"
+        profile.write_text(profile.read_text() + "\nUnexpected reviewer instruction.\n")
+        result = self.call("ok", "--agy-reviewer", "-r", sid)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"formal reviewer profile changed", result.stderr)
+        self.assertEqual(self.sid.read_text().strip(), sid)
+        self.assertEqual(self.counts(), ["init", "dispatch"])
+
+    def test_formal_warm_resume_validates_workspace_and_home(self):
+        changes = (
+            ("missing-workspace", "workspace", "remove"),
+            ("missing-git", "workspace/.git", "remove"),
+            ("missing-refs", "workspace/.git/refs", "remove"),
+            ("missing-objects", "workspace/.git/objects", "remove"),
+            ("altered-head", "workspace/.git/HEAD", "alter"),
+            ("linked-head", "workspace/.git/HEAD", "link"),
+            ("linked-agents", "workspace/.agents/agents", "link"),
+            ("extra-workspace-rule", "workspace/AGENTS.md", "add"),
+            ("extra-home-skill", ".gemini/config/skills/fixture/SKILL.md", "add"),
+            ("extra-native-settings", ".gemini/antigravity-cli/settings.json", "add"),
+            ("extra-xdg-config", "config/extra", "add"),
+        )
+        for name, relative, operation in changes:
+            with self.subTest(name=name):
+                self.env["XDG_STATE_HOME"] = str(self.home/name)
+                self.assertEqual(self.call("ok", operator=False).returncode, 0)
+                sid = self.sid.read_text().strip()
+                profiled_workspace = (self.home/"formal-workdirs").read_text().splitlines()[-1]
+                target = Path(profiled_workspace).parent/relative
+                if operation in {"remove", "link"}:
+                    displaced = target.rename(self.home/("displaced-" + name))
+                    if operation == "link":
+                        target.symlink_to(displaced)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text("injected reviewer context")
+                prior = self.counts()
+                result = self.call("ok", "-r", sid, operator=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(self.sid.read_text().strip(), sid)
+                self.assertEqual(self.counts(), prior)
+                if operation == "remove":
+                    self.assertFalse(target.exists())
 
     def test_quota_refusals(self):
         for scenario in ("unknown","expired","oversize"):
@@ -192,7 +409,7 @@ class Metered(unittest.TestCase):
         read_end, write_end = os.pipe()
         os.close(read_end)
         with os.fdopen(write_end, "wb") as output:
-            result = subprocess.run([str(ENTRY), "agy", "--agy-route", "key", "-m", MODEL,
+            result = subprocess.run([str(ENTRY), "agy", "--agy-operator", "--agy-route", "key", "-m", MODEL,
                                      "-S", str(self.sid), "private prompt"],
                                     env=self.env, stdout=output, stderr=subprocess.PIPE)
         self.assertNotEqual(result.returncode, 0)

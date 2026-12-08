@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,7 +19,10 @@ import uuid
 COUNTERS = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
 MODEL = re.compile(r"gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)")
 SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+SEAT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
+REVIEW_PROFILE = "formal-review-v1"
+REVIEW_HEAD = b"ref: refs/heads/review\n"
 
 
 class Refused(Exception):
@@ -83,12 +87,21 @@ def save(directory, name, value):
 
 
 def load_binding(directory, name):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError:
+        raise Refused("unavailable or unsafe session binding or receipt") from None
     with os.fdopen(fd) as f:
         info = os.fstat(f.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Refused("unsafe session binding")
-        return json.load(f)
+        try:
+            value = json.load(f)
+        except ValueError:
+            raise Refused("malformed session binding or receipt") from None
+        if not isinstance(value, dict):
+            raise Refused("malformed session binding or receipt")
+        return value
 
 
 def reserve_session(root, sessions, sid, resume, binding, call):
@@ -98,7 +111,7 @@ def reserve_session(root, sessions, sid, resume, binding, call):
         if resume:
             previous = load_binding(sessions, sid)
             if any(previous.get(k) != v for k, v in binding.items()) or "turns" not in previous:
-                raise Refused("resume requires an idle verified route and model")
+                raise Refused("resume requires an idle verified route, model, and profile")
             prior_call = previous.get("call")
             if not isinstance(prior_call, str) or not SID.fullmatch(prior_call):
                 raise Refused("missing completed call binding")
@@ -107,6 +120,11 @@ def reserve_session(root, sessions, sid, resume, binding, call):
                     or terminal.get("exit") != 0 or terminal.get("cli_exit") != 0
                     or any(terminal.get(k) != v for k, v in binding.items())):
                 raise Refused("prior call lacks a successful terminal receipt")
+            if binding["profile"] == REVIEW_PROFILE:
+                seat = previous.get("seat_id")
+                if (not isinstance(seat, str) or not SEAT.fullmatch(seat)
+                        or terminal.get("seat_id") != seat or terminal.get("conversation_id") != sid):
+                    raise Refused("invalid formal reviewer seat binding")
         else:
             try:
                 os.stat(sid, dir_fd=sessions, follow_symlinks=False)
@@ -216,11 +234,14 @@ def read_turn(data, sid, previous, receipt):
     return result["response"], {"turns": result["num_turns"], "last_step": last_step, "usage": aggregate}
 
 
-def run(policy, model, resume, sid_tmp, sid_file):
+def run(policy, model, resume, sid_tmp, sid_file, reviewer):
     if not MODEL.fullmatch(model) or (resume and not SID.fullmatch(resume)):
         raise Refused("explicit Gemini model and valid conversation identity required")
-    if policy not in {"key", "quota"}:
+    if (policy not in ({"key", "quota", "subscription"} if reviewer else {"key", "quota"})
+            or reviewer not in {"", "1"}):
         raise Refused("unknown metering policy")
+    if reviewer:
+        os.umask(0o077)
     path = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"ask-agent-agy"
     with private_dir(path) as root:
         sessions = open_child(root, "sessions")
@@ -228,19 +249,140 @@ def run(policy, model, resume, sid_tmp, sid_file):
             info = os.fstat(sessions)
             if info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise Refused("private sessions directory required")
-            return run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path)
+            return run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer)
         finally:
             os.close(sessions)
 
 
-def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
-    binary = shutil.which("agy")
-    if not binary or not Path(binary).is_absolute():
-        raise Refused("trusted absolute agy executable required")
+def reviewer_agent():
+    rule = Path(__file__).with_name("agy-reviewer-rule.md").read_bytes()
+    return (b"---\nname: formal-diff-review\ndescription: Review supplied text.\nmainAgent: true\n"
+            b"subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
+            b"inheritScopes: none\n---\n" + rule)
+
+
+def qualify_reviewer(binary):
+    with tempfile.TemporaryDirectory(prefix="ask-agent-agy-version-", dir="/tmp") as directory:
+        env = {"HOME": directory, "PATH": os.environ.get("PATH", os.defpath)}
+        version = subprocess.run([binary, "--version"], cwd=directory, env=env,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=15)
+    if version.returncode or version.stdout.strip() != b"1.5.26":
+        raise Refused("formal review requires qualified agy 1.5.26")
+
+
+def reviewer_directory(path, allowed, *, exact=False):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise Refused("unsafe formal reviewer directory")
+    entries = {child.name for child in path.iterdir()}
+    if not entries <= allowed or (exact and entries != allowed):
+        raise Refused("unexpected formal reviewer directory contents")
+    return entries
+
+
+def reviewer_file(path, expected, *, structured=False):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Refused("unavailable or unsafe formal reviewer file") from None
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            raise Refused("unsafe formal reviewer file")
+        limit = 4096 if structured else len(expected)
+        data = f.read(limit + 1)
+        try:
+            value = json.loads(data) if structured and len(data) <= limit else data
+        except ValueError:
+            raise Refused("malformed formal reviewer configuration") from None
+        if value != expected:
+            raise Refused("formal reviewer profile changed")
+
+
+def validate_reviewer_home(profile):
+    entries = reviewer_directory(profile, {"workspace", ".gemini", "config", "data", "state", "cache"})
+    for shelf in entries & {"config", "data", "state", "cache"}:
+        reviewer_directory(profile/shelf, set())
+    if ".gemini" not in entries:
+        return
+    gemini = profile/".gemini"
+    entries = reviewer_directory(gemini, {"antigravity-cli", "config"})
+    if "antigravity-cli" in entries:
+        # These native paths carry runtime data, not user customization inputs.
+        cli = gemini/"antigravity-cli"
+        for name in reviewer_directory(cli, {
+            "brain", "builtin", "cache", "cli.log", "conversation_summaries.db",
+            "conversation_summaries.db-shm", "conversation_summaries.db-wal",
+            "conversations", "crashes", "implicit", "installation_id", "jetbox_summaries.pb",
+            "jetbox_summaries_proto.pb", "jetski_state.pbtxt", "log", "presence",
+        }):
+            info = (cli/name).lstat()
+            if name == "cli.log" and stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid():
+                if re.fullmatch(r"log/cli-[0-9]{8}_[0-9]{6}\.log", os.readlink(cli/name)):
+                    continue
+            if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)) or info.st_uid != os.getuid():
+                raise Refused("unsafe formal reviewer runtime state")
+    if "config" in entries:
+        config = gemini/"config"
+        files = reviewer_directory(config, {".migrated", "config.json", "mcp_config.json", "projects"})
+        for name in files & {".migrated", "mcp_config.json"}:
+            reviewer_file(config/name, b"")
+        if "config.json" in files:
+            reviewer_file(config/"config.json", {"plugins": {"swarm": {"enabled": True}}}, structured=True)
+        if "projects" in files:
+            projects = config/"projects"
+            if reviewer_directory(projects, {"default-cli-project.json"}):
+                reviewer_file(projects/"default-cli-project.json",
+                              {"id": "default-cli-project", "name": "CLI Project", "projectResources": {}},
+                              structured=True)
+
+
+def prepare_reviewer(profile, agent, resume):
+    workspace = profile/"workspace"
+    if resume and not profile.is_dir():
+        raise Refused("formal reviewer seat is missing")
+    with private_dir(profile) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if not workspace.exists() and not workspace.is_symlink():
+            # A missing workspace may leave a stored native conversation pointing
+            # at another discovery root. Only initialize an unused profile.
+            if resume or any(profile.iterdir()):
+                raise Refused("formal reviewer workspace is missing")
+            with tempfile.TemporaryDirectory(prefix=".workspace-", dir=profile) as staging:
+                git = Path(staging)/".git"
+                git.mkdir()
+                (git/"HEAD").write_bytes(REVIEW_HEAD)
+                (git/"refs").mkdir()
+                (git/"objects").mkdir()
+                profiles = Path(staging)/".agents/agents"
+                profiles.mkdir(parents=True)
+                (profiles/"formal-diff-review.md").write_bytes(agent)
+                os.rename(staging, workspace)
+                os.fsync(directory)
+        info = workspace.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Refused("private native reviewer workspace required")
+        validate_reviewer_home(profile)
+        reviewer_directory(workspace, {".git", ".agents"}, exact=True)
+        git = workspace/".git"
+        reviewer_directory(git, {"HEAD", "refs", "objects"}, exact=True)
+        reviewer_file(git/"HEAD", REVIEW_HEAD)
+        reviewer_directory(git/"refs", set(), exact=True)
+        reviewer_directory(git/"objects", set(), exact=True)
+        agents = workspace/".agents"
+        reviewer_directory(agents, {"agents"}, exact=True)
+        reviewer_directory(agents/"agents", {"formal-diff-review.md"}, exact=True)
+        reviewer_file(agents/"agents/formal-diff-review.md", agent)
+    return workspace
+
+
+def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer):
     # Only operator-owned runtime inputs reach agy. In particular, endpoint,
     # proxy, ADC and unrelated secret variables do not cross this boundary.
     env = {k: os.environ[k] for k in ("HOME", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                        "XDG_STATE_HOME", "SSL_CERT_FILE", "LANG") if k in os.environ}
+    quota_env = env.copy()
     try:
         prompt = sys.stdin.buffer.read().decode("utf-8")
     except UnicodeDecodeError:
@@ -251,13 +393,28 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
     record = call + ".json"
     receipt = dict(version=1, call=call, policy=policy, model=model, route=None,
                    status="preflight", usage=None, cli_exit=None, exit=None)
+    if reviewer:
+        receipt["profile"] = REVIEW_PROFILE
     save(root, record, receipt)
     print("ask-agent: call " + call, file=sys.stderr)
     reserved_resume = None
     try:
+        if reviewer:
+            agent_spec = reviewer_agent()
+            digest = hashlib.sha256(agent_spec).hexdigest()
+            receipt["profile_sha256"] = digest
+        if policy == "subscription":
+            receipt["route"] = "subscription"
+            raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+        binary = shutil.which("agy")
+        if not binary or not Path(binary).is_absolute():
+            raise Refused("trusted absolute agy executable required")
+        if reviewer:
+            qualify_reviewer(binary)
         with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
             if policy == "quota":
-                probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                # Native account discovery stays with the operator. The probe has no prompt or key.
+                probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=quota_env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
                 if probe.returncode:
                     raise Refused("quota probe failed")
@@ -265,24 +422,47 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path):
             else:
                 route = "key"
             receipt["route"] = route
-            binding = {"route": route, "model": model}
-            if route == "key":
-                if not os.environ.get("GEMINI_API_KEY"):
-                    raise Refused("missing environment credential")
-                env["GEMINI_API_KEY"] = os.environ["GEMINI_API_KEY"]
+            if reviewer and route == "subscription":
+                raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+            binding = {"route": route, "model": model, "profile": receipt.get("profile")}
+            if reviewer:
+                binding["profile_sha256"] = receipt["profile_sha256"]
+            key = os.environ.get("GEMINI_API_KEY") if route == "key" else None
+            if route == "key" and not key:
+                raise Refused("missing environment credential")
+            if resume:
+                reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
             settings = dict(modelProvider="gemini" if route == "key" else "", toolPermission="strict",
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
-            agent = "prompt-review"
-            profiles = Path(cwd)/".agents/agents"
-            profiles.mkdir(parents=True)
-            (profiles/(agent + ".md")).write_text(
-                "---\nname: prompt-review\ndescription: Review supplied text.\nmainAgent: true\n"
-                "subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
-                "---\nUse the supplied text only. Return your answer directly.\n")
+            if reviewer:
+                agent = "formal-diff-review"
+                parent = path/REVIEW_PROFILE/digest
+                if resume:
+                    seat = reserved_resume["seat_id"]
+                else:
+                    seat = str(uuid.uuid4())
+                    with private_dir(parent) as directory:
+                        os.mkdir(seat, mode=0o700, dir_fd=directory)
+                        os.fsync(directory)
+                receipt["seat_id"] = binding["seat_id"] = seat
+                profile = parent/seat
+                cwd = prepare_reviewer(profile, agent_spec, resume)
+                env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
+                           XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),
+                           XDG_CACHE_HOME=str(profile/"cache"))
+            else:
+                agent = "prompt-review"
+                profiles = Path(cwd)/".agents/agents"
+                profiles.mkdir(parents=True)
+                (profiles/(agent + ".md")).write_text(
+                    "---\nname: prompt-review\ndescription: Review supplied text.\nmainAgent: true\n"
+                    "subagent: false\ntools: [finish]\ncommandExecutionPolicy: off\ninheritMcp: false\n"
+                    "---\nUse the supplied text only. Return your answer directly.\n")
+            if key:
+                env["GEMINI_API_KEY"] = key
             args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
-                reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
                 args += ["--conversation", resume]
             message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
             if sid_tmp:

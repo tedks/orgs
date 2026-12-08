@@ -288,7 +288,7 @@ same id back.
 **agy, the guard firing on a real agy** — the case bare agy reports as success:
 
 ```
-$ agent-query.sh agy --resume 00000000-0000-4000-8000-000000000000 \
+$ agent-query.sh agy --agy-operator --resume 00000000-0000-4000-8000-000000000000 \
       --session-id-file /tmp/agy3.sid "What was the code word? …"
 I was not provided with a code word in the instructions or our conversation.
 $ echo $?
