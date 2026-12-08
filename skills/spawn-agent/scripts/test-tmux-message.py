@@ -175,6 +175,179 @@ def deliver(t, **kw):
         return m.Sender(t, SimpleNamespace(**o), t.payload, path, t.clock, t.sleep).deliver()
 
 
+class AgyTerminal(Terminal):
+    def __init__(self, *, footer="Gemini 4 Neon · high", **kwargs):
+        super().__init__(**kwargs)
+        self.footer = footer
+        self.command = "agy"
+        self.old = ""
+        self.receipt_visible = True
+
+    def frame(self):
+        width = 80
+        rule = "\x1b[90m" + "─"*width
+        history_rule = "\x1b[90m" + "─"*60 + "\x1b[39m"
+        transcript = self.old
+        hint = "" if self.draft else "? for shortcuts"
+        if self.submitted and self.receipt_visible:
+            if self.queued:
+                transcript += "\x1b[90m▸ " + self.submitted + " (alt+m to send immediately)\x1b[39m\n"
+                hint = "  Press up to edit queued messages"
+            else:
+                transcript += history_rule + "\n\x1b[1m\x1b[34m> " + self.submitted + "\x1b[0m\n"
+        prefix = transcript + rule + "\n"
+        prompt = "\x1b[94m>\x1b[39m" + (" " + self.draft if self.draft else "")
+        raw = prefix + prompt + "\n" + rule + "\n" + hint + "\x1b[39m    \x1b[2m" + self.footer + "\n"
+        return m.Frame(raw, 2+len(self.draft), len(prefix.splitlines()), raw, width, 24, self.command)
+
+
+class AgySenderTests(unittest.TestCase):
+    def test_exact_native_submit_and_queue(self):
+        for queued in (False, True):
+            terminal = AgyTerminal(queued=queued)
+            result = deliver(terminal, expect_agy=True, agy_footer=terminal.footer)
+            self.assertEqual(result["receipt"], "queued" if queued else "submitted")
+            self.assertEqual(terminal.actions, ["paste", "Enter"])
+
+    def test_native_user_style_can_reset_after_blank_separator(self):
+        terminal = AgyTerminal()
+        original = terminal.frame
+
+        def deferred_reset():
+            frame = original()
+            frame.raw = frame.raw.replace('> hello\x1b[0m\n', '> hello\n\n\x1b[0m  Synthetic reply\n')
+            frame.history = frame.raw
+            if terminal.submitted:
+                frame.y += 2
+            return frame
+
+        terminal.frame = deferred_reset
+        self.assertEqual(deliver(terminal, expect_agy=True)['receipt'], 'submitted')
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
+    def test_draft_model_and_process_refusals(self):
+        for terminal in (AgyTerminal(draft="unsent"), AgyTerminal(footer="Gemini 4 Neon · low"), AgyTerminal()):
+            if not terminal.draft and terminal.footer.endswith("high"):
+                terminal.command = "sh"
+            with self.assertRaises(m.DeliveryError):
+                deliver(terminal, expect_agy=True, agy_footer="Gemini 4 Neon · high")
+            self.assertEqual(terminal.actions, [])
+
+    def test_existing_queue_can_move_to_history_during_send(self):
+        terminal = AgyTerminal(queued=True)
+        terminal.submitted = terminal.payload
+        with self.assertRaisesRegex(m.DeliveryError, 'matching-agy-task-already-queued'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_unsupported_unicode_separator_defers_before_paste(self):
+        terminal = AgyTerminal(payload='One\u2028Two')
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-task'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_multiline_deferred_reset_matches_whole_record(self):
+        terminal = AgyTerminal()
+        for first_end, next_start in (('', ''), ('\x1b[0m', '\x1b[1m\x1b[34m')):
+            terminal.old = ("\x1b[90m" + "─"*60 + "\x1b[39m\n"
+                            + "\x1b[1m\x1b[34m> first line" + first_end + "\n"
+                            + next_start + "  next line\n\n\x1b[0m  reply\n")
+            frame = terminal.frame()
+            receipts = m.agy_records(frame, m.agy_composer(frame))
+            self.assertEqual(receipts, {('submitted', 'first line\nnext line'): 1})
+
+    def test_duplicate_requires_additional_receipt_at_original_geometry(self):
+        terminal = AgyTerminal()
+        terminal.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        self.assertEqual(deliver(terminal, expect_agy=True)['receipt'], 'submitted')
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
+        for dimension in ('width', 'height'):
+            resized = AgyTerminal()
+            original = resized.frame
+
+            def change_geometry():
+                frame = original()
+                if resized.enters:
+                    setattr(frame, dimension, getattr(frame, dimension) - 1)
+                return frame
+
+            resized.frame = change_geometry
+            with self.assertRaisesRegex(m.DeliveryError, 'pane-geometry-changed'):
+                deliver(resized, expect_agy=True)
+            self.assertEqual(resized.actions, ['paste', 'Enter'])
+
+    def test_interior_blank_line_defers_before_input(self):
+        terminal = AgyTerminal(payload="line one\n\nline two")
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-task'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_matching_queue_appears_after_paste(self):
+        terminal = AgyTerminal(queued=True)
+        original = terminal.paste
+
+        def race_queue(path):
+            original(path)
+            terminal.submitted = terminal.payload
+
+        terminal.paste = race_queue
+        with self.assertRaisesRegex(m.DeliveryError, 'matching-agy-task-already-queued') as failure:
+            deliver(terminal, expect_agy=True)
+        self.assertEqual((failure.exception.code, terminal.actions), (3, ['paste']))
+
+    def test_archived_repeat_defers_before_input(self):
+        terminal = AgyTerminal()
+        original = terminal.frame
+        previous = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+
+        def archived():
+            frame = original()
+            frame.history = previous + frame.raw
+            return frame
+
+        terminal.frame = archived
+        with self.assertRaisesRegex(m.DeliveryError, 'agy-repeat-not-visible'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_repaint_copy_in_scrollback_cannot_confirm_a_repeat(self):
+        terminal = AgyTerminal()
+        terminal.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        terminal.receipt_visible = False
+        original = terminal.frame
+
+        def repainted():
+            frame = original()
+            if terminal.enters:
+                frame.history = terminal.old + frame.raw
+            return frame
+
+        terminal.frame = repainted
+        with self.assertRaisesRegex(m.DeliveryError, 'receipt-timeout'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
+    def test_busy_multiline_defers_before_paste(self):
+        terminal = AgyTerminal(payload='Two\nrows', queued=True)
+        terminal.submitted = 'other'
+        with self.assertRaisesRegex(m.DeliveryError, 'unsupported-agy-multiline-queue'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, [])
+
+    def test_missing_or_stale_receipt_never_retries_enter(self):
+        hidden = AgyTerminal()
+        hidden.receipt_visible = False
+        stale = AgyTerminal()
+        stale.receipt_visible = False
+        stale.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        for terminal in (AgyTerminal(dropped=1), hidden, stale):
+            with self.assertRaises(m.DeliveryError) as raised:
+                deliver(terminal, expect_agy=True)
+            self.assertEqual(raised.exception.reason, "receipt-timeout")
+            self.assertEqual(terminal.actions, ["paste", "Enter"])
+
+
 class DeliveryTests(unittest.TestCase):
     def test_literal_and_typed_modes_conflict_before_input(self):
         t = ClaudeExitTerminal()
@@ -1378,6 +1551,19 @@ class PasteJournalTests(unittest.TestCase):
         self.assertEqual((code, result['enters'], result['submit_not_attempted']), (3, 1, False))
         self.assertEqual(self.command('--unresolved')[1][0]['outcome']['enters'], 1)
 
+    def test_agy_confirmed_enter_without_receipt_blocks_next_send(self):
+        terminal = AgyTerminal()
+        terminal.receipt_visible = False
+        code, result = self.send(terminal)
+        self.assertEqual((code, result['reason'], terminal.actions),
+                         (3, 'receipt-timeout', ['paste', 'Enter']))
+        record, = self.command('--unresolved')[1]
+        self.assertTrue(record['outcome']['enter_confirmed'])
+        retry = AgyTerminal(payload='Another task')
+        code, blocked = self.send(retry)
+        self.assertEqual((code, blocked['blocking_attempt_id'], retry.actions),
+                         (2, result['attempt_id'], []))
+
     def test_confirmed_enter_timeout_does_not_block_new_send(self):
         t = Terminal(dropped=2)
         code, result = self.send(t)
@@ -1711,7 +1897,7 @@ class DiagnosticTests(unittest.TestCase):
             with self.subTest(width=width):
                 def run(*args):
                     if args[0] == 'display-message':
-                        return '2:0:' + width + ':3:0\n'
+                        return '2:0:' + width + ':3:0:codex\n'
                     return '› synthetic\n\n  Any model · branch\n'
                 tmux.run = run
                 frame = tmux.frame()

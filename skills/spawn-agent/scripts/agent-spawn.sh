@@ -15,7 +15,7 @@
 #       --recap-cursor-file <file>    Record where recap watching should begin
 #       --startup-cursor-file <file> Record the cursor before fork compaction
 #       --codex-bin <executable>     Codex executable (default: codex on PATH)
-#       --model <model>              Claude or Codex model (default: harness configuration)
+#       --model <model>              agent model (default: harness configuration)
 #
 # Automatically targets the correct tmux server socket when run inside tmux.
 # Override with SPAWN_TMUX_SOCKET or SPAWN_TMUX_LABEL env vars.
@@ -50,7 +50,7 @@ usage() {
     echo "  --recap-cursor-file: atomically write the safe JSONL recap start offset" >&2
     echo "  --startup-cursor-file: atomically write the pre-compaction JSONL offset" >&2
     echo "  --codex-bin: executable path/name (or SPAWN_CODEX_BIN; default codex)" >&2
-    echo "  --model: Claude or Codex model (SPAWN_CODEX_MODEL defaults Codex only)" >&2
+    echo "  --model: agent model (SPAWN_CODEX_MODEL defaults Codex only)" >&2
     exit 1
 }
 
@@ -227,18 +227,30 @@ case "$agent" in
         ;;
 esac
 
-if [[ "$agent" == agy && ( -n "$prompt_file" || -n "$prompt" ) ]]; then
-    echo "Error: agy task delivery is not yet supported by the shared tmux guard; launch without a prompt." >&2
-    exit 1
-fi
-
 if [[ -n "$codex_bin_set" && "$agent" != codex ]]; then
     echo "Error: --codex-bin applies to codex only" >&2
     exit 1
 fi
-if [[ -n "$model" && "$agent" == agy ]]; then
-    echo "Error: --model supports claude and codex only" >&2
-    exit 1
+agy_guard=()
+if [[ "$agent" == agy ]]; then
+    agy_bin=$(type -P agy) || { echo "Error: agy executable not found" >&2; exit 1; }
+    agy_bin="$(CDPATH='' cd -- "$(dirname -- "$agy_bin")" && pwd)/$(basename -- "$agy_bin")"
+    agy_guard=(--expect-agy)
+    if [[ -n "$model" ]]; then
+        # Bind the native id to its advertised label before creating a window.
+        # A missing/duplicate entry or an unfamiliar label cannot verify a task.
+        [[ "$model" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Error: invalid agy model id" >&2; exit 1; }
+        catalog=$("$agy_bin" models) || { echo "Error: agy model discovery failed" >&2; exit 1; }
+        label=$(awk -F '\t' -v id="$model" '$1 == id && NF == 2 { n++; value=$2 } END { if (n != 1) exit 1; print value }' <<< "$catalog") || {
+            echo "Error: agy model is absent or ambiguous" >&2; exit 1;
+        }
+        if [[ -n "$prompt_file" || -n "$prompt" ]]; then
+            label_re='^((Gemini|Claude|GPT) [[:alnum:]_.()/ -]+) [(](Low|Medium|High|XHigh|Max)[)]$'
+            [[ "$label" =~ $label_re ]] || { echo "Error: unsupported agy model footer" >&2; exit 1; }
+            effort=$(tr '[:upper:]' '[:lower:]' <<< "${BASH_REMATCH[3]}")
+            agy_guard+=(--agy-footer "${BASH_REMATCH[1]} · $effort")
+        fi
+    fi
 fi
 if [[ "$agent" == codex && -n "$model" ]]; then codex_model="$model"; fi
 if [[ "$agent" == codex ]]; then
@@ -394,7 +406,8 @@ codex_has_no_daemon() {
     grep -qE '^[[:space:]]*(-[[:alnum:]],[[:space:]]+)?--no-daemon([[:space:],=<[]|$)' <<<"$help"
 }
 agent_command=("$agent")
-if [[ "$agent" == claude && -n "$model" ]]; then agent_command+=(--model "$model"); fi
+if [[ "$agent" == agy ]]; then agent_command=("$agy_bin"); fi
+if [[ ( "$agent" == claude || "$agent" == agy ) && -n "$model" ]]; then agent_command+=(--model "$model"); fi
 if [[ "$agent" == "codex" && -z "$fork_session" ]]; then
     # Managed agent windows must not stop at an update chooser. Keep this a
     # process-local override: ordinary Codex launches still perform their
@@ -496,7 +509,7 @@ if [[ -n "$prompt_file" ]]; then
         _cleanup_cursor_output=""
     fi
 
-    if "$SCRIPT_DIR/tmux-message.sh" send "$pane_id" --max-wait 30 --prompt-file "$prompt_file"; then
+    if "$SCRIPT_DIR/tmux-message.sh" send "$pane_id" --max-wait 30 "${agy_guard[@]}" --prompt-file "$prompt_file"; then
         echo "Spawned $agent in $target ($pane_id, dir: $directory); task delivery confirmed"
         exit 0
     else

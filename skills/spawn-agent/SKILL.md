@@ -35,7 +35,12 @@ waiting for their turn to finish.
 ~/.claude/skills/spawn-agent/scripts/agent-spawn.sh chaos:helper agy ./project
 ```
 
-Claude and Codex accept `--model MODEL` for an explicit model.
+All three launchers accept `--model MODEL`. For agy, choose a native ID from
+`agy models`. On a tasked launch the sender checks the advertised model and
+effort against the live footer before releasing the prompt. This selects the
+model for the main response. In agy 1.5.26, native chat-title generation also
+sent the prompt to Gemini Flash Lite. Interactive transport receipts cover
+message delivery. They do not measure total model usage or billing.
 Codex also accepts `--codex-bin EXECUTABLE`, or environment
 `SPAWN_CODEX_MODEL` / `SPAWN_CODEX_BIN`. Its startup update check is suppressed
 for that process only. Codex launches use `--no-alt-screen` to preserve tmux
@@ -217,8 +222,14 @@ modals. Do not repaste an ambiguous attempt. Return to other useful work when
 human typing is the blocker; a model call is unnecessary for that case.
 
 `read` shows 200 history rows plus the visible pane. No agent implementation,
-transcript, native queue API, process registry or daemon is needed. Agy task
-submission remains unsupported; interactive launch is available.
+transcript, native queue API, process registry or daemon is needed. For agy, use plain text whose lines fit the pane, including short multiline
+tasks with nonempty lines in an idle pane. Busy and queued panes accept single-line tasks. A final file newline is allowed. Agy delivery requires a recognized
+native composer, the exact draft, one Enter, and a fresh styled submitted or
+queued row. Trust screens, onboarding, unrecognized themes, collapsed pastes
+and hidden receipts can require operator attention. An ambiguous attempt
+stays journaled and must not be replayed. If an identical task is still
+visibly queued, the sender defers before paste. Once submitted, a repeated
+task needs an additional receipt visible alongside the earlier copies at the same pane size. If an earlier matching submission is already off screen, the sender defers before paste.
 Read [transport details](references/tmux-messaging.md) for options, evidence
 limits and extending screen recognition. The old `claude-send.sh` entrypoint
 retains its legacy transport-only behavior; use `tmux-message` for confirmation.
