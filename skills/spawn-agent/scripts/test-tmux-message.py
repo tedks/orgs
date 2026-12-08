@@ -274,6 +274,23 @@ class AgySenderTests(unittest.TestCase):
             deliver(resized, expect_agy=True)
         self.assertEqual(resized.actions, ['paste', 'Enter'])
 
+    def test_repaint_copy_in_scrollback_cannot_confirm_a_repeat(self):
+        terminal = AgyTerminal()
+        terminal.old = "\x1b[90m" + "─"*60 + "\x1b[39m\n\x1b[1m\x1b[34m> hello\x1b[0m\n"
+        terminal.receipt_visible = False
+        original = terminal.frame
+
+        def repainted():
+            frame = original()
+            if terminal.enters:
+                frame.history = terminal.old + frame.raw
+            return frame
+
+        terminal.frame = repainted
+        with self.assertRaisesRegex(m.DeliveryError, 'receipt-timeout'):
+            deliver(terminal, expect_agy=True)
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
     def test_busy_multiline_defers_before_paste(self):
         terminal = AgyTerminal(payload='Two\nrows', queued=True)
         terminal.submitted = 'other'

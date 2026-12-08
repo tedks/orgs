@@ -471,12 +471,12 @@ def agy_composer(frame, expected_footer=None):
     return Input("text" if text else "empty", text, start, end, (frame.x, frame.y-start), "agy", model, hint)
 
 
-def agy_records(frame, inp):
+def agy_records(frame, inp, *, visible_only=False):
     records = Counter()
     if inp.harness != "agy":
         return records
     visible = frame.raw.splitlines()
-    rows = (frame.history or frame.raw).splitlines()
+    rows = visible if visible_only else (frame.history or frame.raw).splitlines()
     top = len(rows) - len(visible) + inp.start - 1
     # Read only transcript blocks before the live box. A pasted draft uses a
     # different glyph style and never creates a receipt by itself.
@@ -1382,13 +1382,16 @@ class Sender:
             # in this attempt's input. Existing marker history is in baseline.
             # An existing queue item may move to submitted history. Require
             # a net new occurrence across both roles at the original geometry.
-            roles = ("queued", "submitted")
             if self.agy:
+                roles = ("queued", "submitted")
                 prior = sum(baseline[(role, self.agy_text)] for role in roles)
-                present = sum(receipt[(role, self.agy_text)] for role in roles)
-                new_agy_task = present > prior and empty_composer(frame, current)
+                # A repaint can copy an old visible row into scrollback. Count
+                # only simultaneous visible receipts against the full baseline.
+                visible = agy_records(frame, current, visible_only=True)
+                present = sum(visible[(role, self.agy_text)] for role in roles)
             for kind in ("submitted", "queued"):
-                if self.agy and not new_agy_task:
+                if self.agy and (not empty_composer(frame, current) or present <= prior
+                                 or visible[(kind, self.agy_text)] <= baseline[(kind, self.agy_text)]):
                     continue
                 if not literal and self.enters and any(receipt[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
                     if self.diagnostic is not None:
