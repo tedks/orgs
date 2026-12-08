@@ -1,0 +1,19 @@
+id: agy-repeat-scroll-before-enter
+title: Handle an earlier agy receipt scrolling away while a repeat is being pasted
+desc: Consider rechecking visible earlier submissions immediately before Enter when
+  a repeated task was visible at paste time. Today a later scroll can leave an honest
+  ambiguous receipt with one Enter and no replay. Cover the between-paste-and-Enter
+  transition with a synthetic terminal fixture.
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-08T22:53:05-00:00
+references: []
+log_events:
+- time: 2026-12-08T22:53:05-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
