@@ -435,6 +435,7 @@ class DiagnosticFile:
 # blue, and queue rows gray. An unrecognized rendering stays unconfirmed.
 AGY_PROMPT = re.compile(r"\x1b\[94m>\x1b\[39m(?: ([^\x1b]*))?")
 AGY_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)\x1b\[0m")
+AGY_OPEN_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)")
 AGY_CONT = re.compile(r"\x1b\[1m\x1b\[34m  ([^\x1b]*)\x1b\[0m")
 AGY_QUEUE = re.compile(r"\x1b\[90m▸ ([^\x1b]+) \(alt\+m to send immediately\)\x1b\[39m")
 AGY_FOOTER = re.compile(r"(?:Gemini|Claude|GPT) [\w .()/-]+ · (?:low|medium|high|xhigh|max)")
@@ -480,7 +481,9 @@ def agy_records(frame, inp):
     transcript_rule = "─" * min(frame.width, 60)
     for i in range(1, top):
         user = AGY_USER.fullmatch(rows[i])
-        if user and styles.strip_ansi(rows[i-1]) == transcript_rule:
+        if styles.strip_ansi(rows[i-1]) != transcript_rule:
+            continue
+        if user:
             parts = [user[1]]
             for j in range(i+1, top):
                 cont = AGY_CONT.fullmatch(rows[j])
@@ -488,6 +491,13 @@ def agy_records(frame, inp):
                     break
                 parts.append(cont[1])
             records[("submitted", "\n".join(parts))] += 1
+        else:
+            # tmux may carry bold blue across a blank separator and emit the
+            # reset on the following row. Require that boundary explicitly.
+            opened = AGY_OPEN_USER.fullmatch(rows[i])
+            if (opened and i+2 < top and rows[i+1] == ""
+                    and rows[i+2].startswith("\x1b[0m")):
+                records[("submitted", opened[1])] += 1
     if styles.strip_ansi(visible[inp.end+1]).lstrip().startswith("Press up to edit queued messages"):
         for row in reversed(rows[:top]):
             queued = AGY_QUEUE.fullmatch(row)

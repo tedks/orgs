@@ -209,6 +209,22 @@ class AgySenderTests(unittest.TestCase):
             self.assertEqual(result["receipt"], "queued" if queued else "submitted")
             self.assertEqual(terminal.actions, ["paste", "Enter"])
 
+    def test_native_user_style_can_reset_after_blank_separator(self):
+        terminal = AgyTerminal()
+        original = terminal.frame
+
+        def deferred_reset():
+            frame = original()
+            frame.raw = frame.raw.replace('> hello\x1b[0m\n', '> hello\n\n\x1b[0m  Synthetic reply\n')
+            frame.history = frame.raw
+            if terminal.submitted:
+                frame.y += 2
+            return frame
+
+        terminal.frame = deferred_reset
+        self.assertEqual(deliver(terminal, expect_agy=True)['receipt'], 'submitted')
+        self.assertEqual(terminal.actions, ['paste', 'Enter'])
+
     def test_draft_model_and_process_refusals(self):
         for terminal in (AgyTerminal(draft="unsent"), AgyTerminal(footer="Gemini 4 Neon · low"), AgyTerminal()):
             if not terminal.draft and terminal.footer.endswith("high"):
