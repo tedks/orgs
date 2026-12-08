@@ -52,6 +52,11 @@ def save(path, value):
             f.flush()
             os.fsync(f.fileno())
             os.replace(f.name, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             Path(f.name).unlink(missing_ok=True)
 
@@ -75,6 +80,14 @@ def reserve_session(sessions, sid, resume, binding):
             previous = load_binding(path)
             if any(previous.get(k) != v for k, v in binding.items()) or "turns" not in previous:
                 raise Refused("resume requires an idle verified route and model")
+            prior_call = previous.get("call")
+            if not isinstance(prior_call, str) or not SID.fullmatch(prior_call):
+                raise Refused("missing completed call binding")
+            terminal = load_binding(sessions.parent/(prior_call + ".json"))
+            if (terminal.get("call") != prior_call or terminal.get("status") != "complete"
+                    or terminal.get("exit") != 0 or terminal.get("cli_exit") != 0
+                    or any(terminal.get(k) != v for k, v in binding.items())):
+                raise Refused("prior call lacks a successful terminal receipt")
         else:
             if path.exists() or path.is_symlink():
                 raise Refused("fresh conversation already bound")
@@ -202,6 +215,7 @@ def run(policy, model, resume, sid_tmp, sid_file):
                    status="preflight", usage=None, cli_exit=None, exit=None)
     save(record, receipt)
     print("ask-agent: call " + call, file=sys.stderr)
+    reserved_resume = None
     try:
         with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir="/tmp") as cwd:
             if policy == "quota":
@@ -214,11 +228,6 @@ def run(policy, model, resume, sid_tmp, sid_file):
                 route = "key"
             receipt["route"] = route
             binding = {"route": route, "model": model}
-            if resume:
-                bound = sessions/resume
-                prior = load_binding(bound)
-                if any(prior.get(k) != v for k, v in binding.items()):
-                    raise Refused("resume must match a verified route and model")
             if route == "key":
                 if not os.environ.get("GEMINI_API_KEY"):
                     raise Refused("missing environment credential")
@@ -235,6 +244,7 @@ def run(policy, model, resume, sid_tmp, sid_file):
             args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
+                reserved_resume = reserve_session(sessions, resume, True, binding)
                 args += ["--conversation", resume]
             message = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
             with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -248,7 +258,7 @@ def run(policy, model, resume, sid_tmp, sid_file):
                     finally:
                         signal.alarm(0)
                     sid = check_init(init, model, resume, agent)
-                    previous = reserve_session(sessions, sid, resume, binding)
+                    previous = reserved_resume if resume else reserve_session(sessions, sid, False, binding)
                     receipt["status"] = "submitted-outcome-unknown"
                     save(record, receipt)
                     data, _ = child.communicate(message.encode(), timeout=900)
@@ -261,7 +271,7 @@ def run(policy, model, resume, sid_tmp, sid_file):
                 raise Refused("native process failed")
             if env.get("GEMINI_API_KEY") and env["GEMINI_API_KEY"] in reply:
                 raise Refused("credential-shaped reply withheld")
-            save(sessions/sid, binding | cursor)
+            save(sessions/sid, binding | cursor | {"call": call})
             if sid_tmp:
                 try:
                     Path(sid_tmp).write_text(sid + "\n")
@@ -273,10 +283,13 @@ def run(policy, model, resume, sid_tmp, sid_file):
                     sys.stdout.write(reply)
                     return 5
                 print("ask-agent: session id: " + sid, file=sys.stderr)
+            sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
+            sys.stdout.flush()
             receipt.update(status="complete", exit=0)
             save(record, receipt)
-            sys.stdout.write(reply if reply.endswith("\n") else reply + "\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError, Refused):
+        if reserved_resume is not None and receipt["status"] == "preflight":
+            save(sessions/resume, reserved_resume)
         receipt["exit"] = 1
         save(record, receipt)
         raise

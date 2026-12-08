@@ -164,6 +164,16 @@ class Metered(unittest.TestCase):
         self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
         self.assertEqual(self.counts().count("dispatch"),1)
 
+    def test_resume_requires_terminal_receipt_before_init(self):
+        self.assertEqual(self.call("ok").returncode,0)
+        sid = self.sid.read_text().strip()
+        record = next(self.root.glob("*.json"))
+        receipt = json.loads(record.read_bytes())
+        receipt["status"] = "submitted-outcome-unknown"
+        record.write_text(json.dumps(receipt))
+        self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
+        self.assertEqual(self.counts(),["init","dispatch"])
+
     def test_preconditions(self):
         self.assertNotEqual(self.call("ok","-d",str(self.home)).returncode,0)
         self.assertNotEqual(self.call("ok","-r",str(uuid.uuid4())).returncode,0)
