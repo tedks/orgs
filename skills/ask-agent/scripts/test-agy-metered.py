@@ -165,8 +165,21 @@ class Metered(unittest.TestCase):
         self.assertEqual(len(workdirs), 2)
         self.assertEqual(workdirs[0], workdirs[1])
         self.assertTrue(Path(workdirs[0]).is_dir())
-        self.assertEqual([r["usage"]["total_tokens"] for r in self.receipts()
-                          if r.get("profile") and r["status"] == "complete"], [10, 10])
+        completed = [r for r in self.receipts() if r.get("profile") and r["status"] == "complete"]
+        self.assertEqual([r["usage"]["total_tokens"] for r in completed], [10, 10])
+        self.assertEqual({r["profile_sha256"] for r in completed}, {Path(workdirs[0]).parent.name})
+
+    def test_formal_resume_requires_matching_policy_digest(self):
+        self.assertEqual(self.call("ok", operator=False).returncode, 0)
+        sid = self.sid.read_text().strip()
+        binding = self.root/"sessions"/sid
+        previous = json.loads(binding.read_bytes())
+        previous["profile_sha256"] = "0" * 64
+        binding.write_text(json.dumps(previous))
+        proc = self.call("ok", "-r", sid, operator=False)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.counts(), ["init", "dispatch"])
+        self.assertEqual(self.sid.read_text().strip(), sid)
 
     def test_formal_subscription_refuses_before_startup(self):
         self.sid.write_text("existing\n")

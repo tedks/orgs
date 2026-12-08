@@ -298,9 +298,10 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             receipt["route"] = "subscription"
             raise Refused("formal subscription unavailable pending isolated native authentication qualification")
         if reviewer:
-            profile = path/REVIEW_PROFILE
             agent_spec = reviewer_agent()
-            receipt["profile_sha256"] = hashlib.sha256(agent_spec).hexdigest()
+            digest = hashlib.sha256(agent_spec).hexdigest()
+            receipt["profile_sha256"] = digest
+            profile = path/REVIEW_PROFILE/digest
             workspace = prepare_reviewer(profile, agent_spec)
             env.update(HOME=str(profile), XDG_CONFIG_HOME=str(profile/"config"),
                        XDG_DATA_HOME=str(profile/"data"), XDG_STATE_HOME=str(profile/"state"),

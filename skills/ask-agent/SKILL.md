@@ -69,11 +69,11 @@ agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$p
 ```
 
 The qualified agy 1.5.26 launcher supplies a dedicated frozen-diff rule in a
-generated workspace and keeps native conversations in the private
-`formal-review-v1` home under the ask-agent state directory. Use the same
+generated workspace and keeps native conversations in a private home under
+`formal-review-v1/<policy-digest>` in the ask-agent state directory. Use the same
 state directory, model, and route when resuming. Session receipts bind the
-formal profile and policy digest. Start with the whole frozen diff when
-making a fresh seat.
+formal profile and policy digest. When the policy changes, start a fresh seat
+with the whole frozen diff.
 
 Legacy unmetered headless calls require explicit `--agy-operator` to dispatch.
 Use it for ordinary project and global discovery and for resuming ordinary
