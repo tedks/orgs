@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+py_test(
+    name = "agy_metered_test",
+    srcs = ["test-agy-metered.py"],
+    data = [
+        "agent-query.sh",
+        "agy-metered.py",
+    ],
+    main = "test-agy-metered.py",
+)

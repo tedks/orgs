@@ -1,0 +1,214 @@
+"""Exercise the installed-style bash entry point with a deterministic native CLI."""
+import json
+import os
+import runpy
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import uuid
+
+
+ENTRY = Path(__file__).resolve().with_name("agent-query.sh")
+MODEL = "gemini-4-neon-high"
+FIXTURE = r'''#!/usr/bin/env python3
+import json, os, sys, uuid
+from pathlib import Path
+home = Path.home()
+scenario = (home/"scenario").read_text()
+args = sys.argv[1:]
+def emit(event):
+    print(json.dumps(event), flush=True)
+def log(kind):
+    with (home/"events").open("a") as f:
+        print(kind, file=f)
+def require(value):
+    if not value:
+        sys.exit(99)
+if args == ["usage", "--json"]:
+    require("GEMINI_API_KEY" not in os.environ)
+    log("probe")
+    buckets = [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0,
+                "reset_time": "2099-01-01T00:00:00Z"},
+               {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
+    if scenario == "available":
+        buckets[0]["remaining_fraction"] = 0.7
+    if scenario == "oversize":
+        buckets[0]["remaining_fraction"] = 10**400
+    if scenario == "unknown":
+        buckets = []
+    if scenario == "expired":
+        buckets[0]["reset_time"] = "2000-01-01T00:00:00Z"
+    emit({"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":buckets}]}},
+          "status":"SUCCESS"})
+    sys.exit()
+log("init")
+model = args[args.index("--model")+1]
+agent = args[args.index("--agent")+1]
+spec = json.loads(args[args.index("--settings")+1])
+require("private prompt" not in repr(args) and "fixture-key" not in repr(args))
+require("GOOGLE_GEMINI_BASE_URL" not in os.environ)
+require(spec["modelProvider"] == ("" if scenario == "available" else "gemini"))
+require(("GEMINI_API_KEY" in os.environ) == (scenario != "available"))
+require(spec["toolPermission"] == "strict" and "command(*)" in spec["permissions"]["deny"])
+require(Path(".agents/agents", agent+".md").is_file())
+resume = "--conversation" in args
+sid = args[args.index("--conversation")+1] if resume else str(uuid.uuid4())
+emit({"event":"init","conversation_id":sid, "init":{"model":"other" if scenario=="model" else model,
+      "agent":agent,"permission_mode":"strict"}})
+msg = sys.stdin.readline()
+if not msg:
+    sys.exit()
+require(json.loads(msg)["message"]["content"] == "private prompt")
+log("dispatch")
+print("fixture-key: private prompt", file=sys.stderr)
+if scenario == "partial":
+    sys.exit(27)
+prior = 2 if resume else 0
+def step(i, kind, **fields):
+    emit({"event":"step_update","step_update":dict(conversation_id=sid,state="DONE",step_index=i,
+                                                   step_type=kind,**fields)})
+counts = dict(input_tokens=7, output_tokens=3, thinking_tokens=0, cache_read_tokens=2, total_tokens=10)
+step(0 if scenario == "stale" else prior,"user_input")
+if scenario=="tool":
+    step(prior+1,"run_command")
+step(prior+1,"agent_response", usage=None if scenario=="missing" else counts)
+emit({"event":"result", "result":{"status":"SUCCESS", "conversation_id":sid, "num_turns":1+resume,
+      "usage":{k:v*(1+resume) for k,v in counts.items()},"response":"fixture-key" if scenario=="leak" else "answer"}})
+'''
+
+
+class Metered(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name)
+        cli = self.home/"agy"
+        cli.write_text(FIXTURE)
+        cli.chmod(0o700)
+        self.env = dict(HOME=str(self.home), PATH=str(self.home)+":"+os.environ["PATH"],
+                        GEMINI_API_KEY="fixture-key", GOOGLE_GEMINI_BASE_URL="invalid",
+                        XDG_STATE_HOME=str(self.home/"state"))
+        self.sid = self.home/"sid"
+        self.root = self.home/"state/ask-agent-agy"
+
+    def call(self, scenario, *options, mode="key"):
+        (self.home/"scenario").write_text(scenario)
+        return subprocess.run([str(ENTRY),"agy","--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
+                               *options,"private prompt"],env=self.env,capture_output=True)
+
+    def counts(self):
+        log = self.home/"events"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def receipts(self):
+        return [json.loads(p.read_bytes()) for p in self.root.glob("*.json")]
+
+    def test_fresh_resume(self):
+        self.assertEqual(self.call("ok").stdout,b"answer\n")
+        sid = self.sid.read_text().strip()
+        proc = self.call("ok","-r",sid)
+        self.assertEqual((proc.returncode,proc.stdout),(0,b"answer\n"))
+        self.assertEqual(self.sid.read_text().strip(),sid)
+        self.assertEqual([r["usage"]["total_tokens"] for r in self.receipts()],[10,10])
+        for p in self.root.glob("*.json"):
+            self.assertEqual(p.stat().st_mode & 0o777,0o600)
+            self.assertNotIn("private prompt",p.read_text())
+            self.assertNotIn("fixture-key",p.read_text())
+
+    def test_quota_selection(self):
+        for scenario,route in (("ok","key"),("available","subscription")):
+            with self.subTest(scenario=scenario):
+                proc = self.call(scenario,mode="quota")
+                self.assertEqual(proc.returncode,0,proc.stderr)
+                call_id = proc.stderr.splitlines()[0].split()[-1].decode()
+                self.assertEqual(json.loads((self.root/(call_id+".json")).read_bytes())["route"],route)
+        self.assertEqual(self.counts(),["probe","init","dispatch"]*2)
+
+    def test_quota_refusals(self):
+        for scenario in ("unknown","expired","oversize"):
+            self.assertNotEqual(self.call(scenario,mode="quota").returncode,0)
+        self.assertEqual(self.counts(),["probe"]*3)
+
+    def test_wrong_model_before_prompt(self):
+        self.assertNotEqual(self.call("model").returncode,0)
+        self.assertEqual(self.counts(),["init"])
+        self.assertEqual(self.sid.read_bytes(),b"")
+
+    def test_post_submission_failures(self):
+        for i,scenario in enumerate(("partial","missing","tool","leak"),1):
+            result = self.call(scenario)
+            self.assertNotEqual(result.returncode,0)
+            self.assertEqual(result.stdout,b"")
+            self.assertNotIn(b"fixture-key",result.stderr)
+            self.assertNotIn(b"private prompt",result.stderr)
+            self.assertEqual(self.counts().count("dispatch"),i)
+            self.assertEqual(self.sid.read_bytes(),b"")
+
+    def test_ambiguous_resume_stays_held(self):
+        self.assertEqual(self.call("ok").returncode,0)
+        sid = self.sid.read_text().strip()
+        self.assertNotEqual(self.call("partial","-r",sid).returncode,0)
+        self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
+        self.assertEqual(self.counts().count("dispatch"),2)
+
+    def test_old_turn_is_not_current_usage(self):
+        self.assertEqual(self.call("ok").returncode,0)
+        result = self.call("stale","-r",self.sid.read_text().strip())
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(result.stdout,b"")
+
+    def test_insecure_binding(self):
+        self.assertEqual(self.call("ok").returncode,0)
+        sid = self.sid.read_text().strip()
+        binding = self.root/"sessions"/sid
+        original = binding.rename(self.home/"saved")
+        binding.symlink_to(original)
+        self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
+        self.assertEqual(self.counts().count("dispatch"),1)
+
+    def test_resume_requires_terminal_receipt_before_init(self):
+        self.assertEqual(self.call("ok").returncode,0)
+        sid = self.sid.read_text().strip()
+        record = next(self.root.glob("*.json"))
+        receipt = json.loads(record.read_bytes())
+        receipt["status"] = "submitted-outcome-unknown"
+        record.write_text(json.dumps(receipt))
+        self.assertNotEqual(self.call("ok","-r",sid).returncode,0)
+        self.assertEqual(self.counts(),["init","dispatch"])
+
+    def test_receipt_writes_stay_with_open_directory(self):
+        api = runpy.run_path(str(ENTRY.with_name("agy-metered.py")))
+        store = self.home/"ledger"
+        with api["private_dir"](store) as directory:
+            original = store.rename(self.home/"original")
+            store.mkdir()
+            api["save"](directory, "receipt.json", {"exit": 0})
+            self.assertEqual(json.loads((original/"receipt.json").read_bytes()), {"exit": 0})
+            self.assertFalse((store/"receipt.json").exists())
+
+    def test_closed_answer_stream_clears_session_output(self):
+        (self.home/"scenario").write_text("ok")
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as output:
+            result = subprocess.run([str(ENTRY), "agy", "--agy-route", "key", "-m", MODEL,
+                                     "-S", str(self.sid), "private prompt"],
+                                    env=self.env, stdout=output, stderr=subprocess.PIPE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.sid.read_bytes(), b"")
+        self.assertEqual(self.counts().count("dispatch"), 1)
+        self.assertEqual(self.receipts()[0]["usage"]["total_tokens"], 10)
+
+    def test_preconditions(self):
+        self.sid.write_text("prior\n")
+        self.assertNotEqual(self.call("ok","-d",str(self.home)).returncode,0)
+        self.assertNotEqual(self.call("ok","-r",str(uuid.uuid4())).returncode,0)
+        del self.env["GEMINI_API_KEY"]
+        self.assertNotEqual(self.call("ok").returncode,0)
+        self.assertEqual(self.counts(),[])
+        self.assertEqual(self.sid.read_text(), "prior\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

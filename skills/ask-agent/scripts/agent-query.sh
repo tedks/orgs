@@ -63,6 +63,7 @@ usage() {
     echo "       agent-query.sh <agent> [options] --prompt-file <file>" >&2
     echo "Agents: claude, codex, agy" >&2
     echo "Options:" >&2
+    echo "  --agy-route key|quota         Use one metered, prompt-only Google call" >&2
     echo "  -d, --dir <dir>              Set working directory" >&2
     echo "  -m, --model <model>          Specify model" >&2
     echo "  -f, --prompt-file <file>     Read prompt from file" >&2
@@ -80,6 +81,7 @@ shift
 
 # Parse options
 dir=""
+agy_route=""
 model=""
 prompt_file=""
 resume=""
@@ -88,6 +90,11 @@ session_id_file=""
 session_id_file_given=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --agy-route)
+            [[ "$agent" == agy && -z "$agy_route" && ( "${2:-}" == key || "${2:-}" == quota ) ]] || usage
+            agy_route="$2"
+            shift 2
+            ;;
         -d|--dir)
             dir="$2"
             shift 2
@@ -465,6 +472,23 @@ wait_forwarding_signals() {
     trap - HUP INT TERM QUIT
 }
 
+if [[ -n "$agy_route" ]]; then
+    # A metered seat gets only stdin and a fresh neutral working directory.
+    [[ -z "$dir" ]] || { warn "Error: metered agy does not accept --dir"; exit 1; }
+    helper="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/agy-metered.py"
+    arm_signal_forwarding
+    python3 -I "$helper" "$agy_route" "$model" "$resume" "$sid_tmp" "$session_id_file" < "$prompt_file" &
+    wait_forwarding_signals "$!"
+    if (( status != 0 )) && [[ -n "$sid_tmp" && ( -s "$sid_tmp" || ! -e "$sid_tmp" ) ]]; then
+        # The adapter may have renamed its scratch before a late output failure.
+        if [[ ! -f "$sid_tmp" ]]; then
+            sid_tmp="$(mktemp "$session_id_dir/.ask-agent-sid.XXXXXX")" || exit 5
+        fi
+        record_session_id ""
+    fi
+    exit "$status"
+fi
+
 # Change directory if specified (must happen after canonicalization)
 if [[ -n "$dir" ]]; then
     cd "$dir"
@@ -529,6 +553,7 @@ case "$agent" in
         # argv prompt would cap at MAX_ARG_STRLEN (128 KiB, which review prompts
         # carrying a diff exceed) and expose private source in `ps`. -p consumes
         # the next argv entry, so the instruction is appended LAST, after flags.
+        unset GEMINI_API_KEY
         cmd=(agy)
         prompt_via_file=1
         [[ -n "$model" ]] && cmd+=(--model "$model")
