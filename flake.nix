@@ -17,7 +17,7 @@
       runtimeSkillsFiles = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
-          ./skills/_shared
+          (lib.fileset.difference ./skills/_shared ./skills/_shared/usage)
           ./skills/spawn-agent/scripts/claude-send-screen.py
           ./skills/spawn-agent/scripts/tmux-ctx.sh
           ./skills/spawn-agent/scripts/tmux-message.py

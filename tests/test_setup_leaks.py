@@ -27,19 +27,33 @@ PUBLIC_TOOL = re.compile(r'(?<![A-Za-z0-9.-])(?:(?:https://)?github\.com/|github
                          r'dks/(?:ditz|orgs|discord-agents|swarm-ide)(?=[/#\s`.)]|$)')
 SYNTHETIC_HOME = re.compile(r'/ho' + r'me/u(?=/|$|[^A-Za-z0-9._-])')
 
+VENDORED_CONTRACT_TEST = 'skills/_shared/usage/tests/test_quota_contract.py'
+VENDORED_HOME_PATHS = (
+    '/ho' + 'me/user/.claude/projects/-home-user-x/a.jsonl',
+    '/ho' + 'me/user/Projects',
+    '/ho' + 'me/user/private/file',
+    '/ho' + 'me/user/secret/project',
+)
+VENDORED_HOME = re.compile(
+    '(?:' + '|'.join(re.escape(path) for path in VENDORED_HOME_PATHS) +
+    r')(?=$|[^A-Za-z0-9_./-])'
+)
 
-def leaks(text):
+
+def leaks(text, name=None):
+    if name == VENDORED_CONTRACT_TEST:
+        text = VENDORED_HOME.sub('SYNTHETIC_HOME', text)
     return FORBIDDEN.findall(SYNTHETIC_HOME.sub('SYNTHETIC_HOME',
                                                 PUBLIC_TOOL.sub('PUBLIC_TOOL', text)))
 
 
-def scan(path):
+def scan(path, name=None):
     if path.is_symlink():
         content = path.readlink().as_posix()
     else:
         content = path.read_bytes().decode('utf-8', errors='replace')
     return [(number, line) for number, line in enumerate(content.splitlines(), 1)
-            if leaks(line)]
+            if leaks(line, name)]
 
 
 class SetupLeaks(unittest.TestCase):
@@ -56,6 +70,20 @@ class SetupLeaks(unittest.TestCase):
         self.assertTrue(leaks('/ho' + 'me/u/frame' + 'work0'))
         self.assertTrue(leaks('https://github.com/' + 'te' + 'dks/private'))
 
+    def test_vendored_home_paths_are_exempt_only_in_the_contract_test(self):
+        names = ('tests/test_quota_contract.py', 'skills/other/test_quota_contract.py',
+                 'skills/_shared/usage/tests/test_quota_service.py')
+        for path in VENDORED_HOME_PATHS:
+            with self.subTest(path=path):
+                self.assertEqual(leaks(path, VENDORED_CONTRACT_TEST), [])
+                self.assertTrue(leaks(path + '.private', VENDORED_CONTRACT_TEST))
+                self.assertTrue(leaks(path + '/private', VENDORED_CONTRACT_TEST))
+                self.assertTrue(leaks(path))
+                for name in names:
+                    self.assertTrue(leaks(path, name))
+        self.assertTrue(leaks('/ho' + 'me/user/unlisted', VENDORED_CONTRACT_TEST))
+        self.assertTrue(leaks('frame' + 'work0', VENDORED_CONTRACT_TEST))
+
     def test_public_tooling_has_no_personal_setup(self):
         result = subprocess.run(
             ['git', '-C', str(ROOT), 'ls-files', '-z', '--', *PUBLIC_TOOLING_PATHS],
@@ -69,7 +97,7 @@ class SetupLeaks(unittest.TestCase):
             path = ROOT / name
             if not name or (not path.is_symlink() and not path.is_file()):
                 continue
-            for number, line in scan(path):
+            for number, line in scan(path, name):
                 failures.append(f'{name}:{number}: {line}')
         self.assertEqual(failures, [], '\n'.join(failures))
 
