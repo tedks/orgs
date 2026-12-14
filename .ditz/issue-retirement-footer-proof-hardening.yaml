@@ -1,0 +1,23 @@
+id: retirement-footer-proof-hardening
+title: Harden provisional Claude completion records and transcript boundary fixtures
+desc: 'PR #74''s final council found no Critical or Important issues. Its remaining
+  defensive suggestions can be handled separately. Keep provisional Claude completion
+  out of the durable state until validated handoff publication, and make the audit
+  distinguish a provisional observation from a persisted one. Add isolated transcript
+  fixtures for unresolved cut-off tails, unrelated session rows, and mismatched attachment
+  boundaries. Evaluate whether checking native parent links between reply blocks adds
+  useful assurance beyond the fixed message ID and recognized boundaries. Preserve
+  the existing fail-closed behavior and exercise only disposable terminal fixtures.'
+type: task
+component: retire-agent
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-14T16:59:57-00:00
+references: []
+log_events:
+- time: 2026-12-14T16:59:57-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
