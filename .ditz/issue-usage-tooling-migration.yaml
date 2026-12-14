@@ -6,7 +6,7 @@ type: task
 component: usage
 release:
 reporter: Ted Smith <tedks@riseup.net>
-status: unstarted
+status: in_progress
 disposition:
 creation_time: 2026-11-28T09:53:42-00:00
 references: []
@@ -49,3 +49,7 @@ log_events:
     mount prefix. A private dry run against the current source showed which program
     files have findings to settle before import; details are in the private audit
     record.'
+- time: 2026-12-14T16:59:34-00:00
+  who: Ted Smith
+  what: started
+  comment: ""
