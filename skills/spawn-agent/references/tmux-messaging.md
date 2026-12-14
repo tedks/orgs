@@ -333,7 +333,13 @@ changes during capture, and raises `DeliveryError`
 with a sanitized `reason` for invalid targets or server/read failure.
 It never types, pastes, probes, returns archived redraw history, or changes
 global environment variables. Missing read evidence is not process-end proof.
-All other Python names are internal; actual sends use the public CLI.
+`read_response_frame(pane, socket)` uses the same validation and failure
+behavior. On recognition it returns a tuple containing the response rows
+returned by `read_response_rows`, the ANSI-stripped Claude prompt row (or
+`None` for a recognized Codex composer), and the raw styled visible frame.
+The frame includes the current composer and excludes archived redraw history.
+`read_response_rows`, `read_response_frame`, and `DeliveryError` are the
+public Python names. Actual sends use the public CLI.
 
 For `--literal-exit` only, a stable Claude canonical `Try "…"` suggestion
 with its cursor at the input start counts as idle, as authorized for retirement.

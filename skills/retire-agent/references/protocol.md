@@ -44,8 +44,44 @@ local renderer verifies the glyph and verb pool Baked, Brewed, Churned,
 Cogitated, Cooked, Crunched, Sautéed, Worked, and seconds/minutes-plus-seconds
 format. Only the measured default 12-hour AM/PM done time and the measured
 status formats are accepted; unknown verbs, other time layouts, partial status, extra
-prose or later assistant blocks remain pending. This consumer disposition
-rule uses the public shared response-row API; it does not fork its normalizer.
+prose or later assistant blocks remain pending.
+Claude 2.1.332 can render a short final reply with a single right-aligned
+hint, `new task? /clear to save 276.8k tokens`
+(measured at 381 columns), whose last character sits two columns before the
+right end of the composer rule. A pinned Claude target may render exactly that
+row in place of the duration row: a count with one decimal and `k`, padding on
+the left, nothing after it. Text alone is not evidence, because an assistant
+could pad a row to the same shape. By row index, the hint must be the row
+immediately after the marker and immediately above the composer rule, which on
+2.1.332 is the renderer's own status slot; no row, not even a blank or rule-only
+one, may sit between (a blank row there is unmeasured). A second styled
+capture must show the same ANSI-stripped rows from the marker through the
+composer prompt. The shared cursor-aware classifier must still identify
+the composer at that position. The hint row must carry the renderer's
+measured dark-theme styling of SGR 246
+for the words and 153 for `/clear` and the count (assistant prose renders in the
+default colour). Only ASCII spaces are trimmed. A hint with prose or any other
+trailing cell (such as a no-break space), a second hint, a hint after a duration
+row, one not directly after the marker and above the rule, at another offset or indented like prose,
+unstyled or in another theme, another count format, a frame that changed
+between the two reads, or a failed capture stays pending until measured.
+
+Claude 2.1.332 can also render a bare integer token count (measured at 318
+columns). A pinned Claude target may render exactly one row of ASCII spaces
+followed by a positive integer without leading zeroes and ` tokens`, immediately
+after the marker and immediately above the composer rule. The count ends two
+columns before the rule's right edge. The same second-read proof applies
+through the composer prompt. The styled count row requires spaces before
+SGR `38;5;246` and a foreground reset (`39`)
+immediately after the count. A separator or auto-update suffix belongs to the
+measured duration footer forms. In the bare slot those suffixes, other
+styling or placement, extra rows or cells, a changed frame and a failed or
+timed-out capture all keep completion pending.
+
+The rows below the composer, such as a
+custom status line and the permission-mode row with or without a
+background-agent indicator (`← 1 agent`), are outside the response rows and
+never affect disposition; the same rows above the composer keep it pending.
 The observed terminal
 must render an assistant `●` or `•` row marker. Bare wrapped user text and
 live composer text do not count. Unsupported response layouts stay pending.
@@ -179,16 +215,82 @@ ordinary stale draft defers exit without sending exit keys; preserve it and
 resume only after deliberate composer reconciliation. Pasted Claude `/exit`
 is ordinary text and cannot retire a harness.
 
-Ruling RETIRE-FIX-R1 requires two independent exit receipts: all pinned original
-PID/start-time/boot-ID actors ended, and a fresh harness-native exit notice
-naming the exact UUID in the immutable verified shard. Codex's notice block is
+Ruling RETIRE-FIX-R1 requires two independent exit receipts. Linux `/proc`
+must show that the pinned agent, recorded native cores, and pane root have
+ended. A missing PID or the same process in a zombie state establishes end.
+A reused PID, changed boot ID, or unreadable start identity leaves exit pending.
+The same retained dead pane must show a fresh harness-native notice naming the
+exact UUID in the immutable verified shard.
+
+The controller records the live root's PID, start time and boot ID with the
+pane ID, socket and tmux server identity. Just before asking for exit, it opens
+the original Linux slave PTY while that live identity matches. A
+transaction-owned helper holds the descriptor across controller invocations
+without reading or writing terminal data. Linux keeps that tty number allocated
+while the helper holds it, so a respawn in the same pane gets a different tty.
+Before and after capture, verification requires the same server and pane, the
+original tty with its holder still alive, and `pane_dead=1`. This works when
+tmux omits `pane_pid` after death. A live wrapper shell leaves exit pending.
+The helper releases the descriptor after publication, a proven send deferral,
+or loss of the state, pane, tty or server. It also releases the descriptor if
+the controller exits before recording an exit attempt. It probes tmux at
+five-second intervals, stops after three consecutive probe failures, and
+expires 40 minutes after startup. That covers the maximum 30-minute exit
+wait plus time for exit transport and publication.
+
+Codex's notice block is
 `Token usage: ...`, `To continue this session, run:`, then `codex resume UUID`.
-Claude's block is `Resume this session with:` then `claude --resume UUID`.
-`Shutting down...` is optional. Before requesting exit, persist only the count
-of matching native notice blocks, never terminal text. A submitted command
+Claude's block is `Resume this session with:` then `claude --resume UUID`
+or `claude --model MODEL --resume UUID`. The explicit-model form uses a
+single bare model selector of ASCII letters, digits and hyphens, beginning
+with a letter or digit and distinct from a UUID. Count plain notices from
+the unstyled capture and dim model notices from the styled capture. Either
+form can independently establish freshness by increasing its own count.
+For the model form, the newest match must be the final notice, followed
+by tmux's status-0 dead-pane row for that pane's recorded exit. A narrow
+pane can clip the row at the pane width. Claude must have been the pinned
+pane root. The dead metadata must come from the anchored pane, and any
+reported dead-pane PID must match the pinned root. A failed metadata
+read leaves the model notice unverified.
+A custom dead-pane format or a post-exit resize leaves the explicit-model lane
+pending if the captured row differs from tmux's default row at the current width.
+`Shutting down...` is optional. Before requesting exit, save the two counts
+without terminal text. A legacy `before` count is the plain baseline. A
+legacy model notice can use a zero baseline only when the controller supplies
+`--attest-single-harness-pane` on that resume under the recovery procedure.
+The private attestation record is history. If the Claude styled capture
+fails before exit input, the baseline is incomplete and the controller
+withholds input.
+After the request, the plain path can still verify independently and the
+model path requires a successful styled capture. A submitted command
 receipt or an ambiguous attempt with actual input and a positive Enter count
 is required; typed characters and proven no-input deferrals cannot retire.
-Resume rereads the pinned pane and requires a greater count; cached confirmation is not authority.
+Resume rereads the pinned pane and requires a greater count for the accepted
+form. The controller verifies original process end and native session
+binding separately from the pane text.
+
+This check guards against lifecycle mistakes such as a wrong session, stale
+or quoted text, a process that is still live, or a pane that changed hands.
+The terminal is an unauthenticated channel for both Claude notice forms and
+for Codex. A process with terminal access can deliberately render the cells
+of a native notice and then end itself. Authenticating the writer is outside
+this check's threat model. The harness-provided witness is tracked separately
+as `retire-authenticated-exit-witness-20261128`.
+
+A privileged temporary remount of the tmux server's `/dev/pts` is also outside
+this threat model. A pane can respawn on the same tty number in another devpts
+filesystem, then the original mount can be restored before verification.
+This limit is tracked in `retire-authenticated-exit-witness-20261128`.
+
+Before the exit request, an older transaction with neither a pane anchor nor
+a tty hold can record a live anchor when the pinned harness also identifies
+the pane root by PID, start time and boot ID. Once an exit is recorded, an
+older transaction without an anchor or hold can use the original proof if the
+retained dead pane reports the pinned root PID. A
+missing PID, incomplete or expired tty proof, or collected pane leaves the
+receipt pending. Preserve the verified shard, pending receipt, and private
+state for controller follow-up.
+
 A failed resume of a locally retired state does not republish or downgrade its
 historical remote receipt. Current failure audits remain unconfirmed until the
 current process/notice pair verifies; loaded or forged retired status is never
@@ -266,7 +368,11 @@ budget ends, continue with the same mode and target using
 Process exit has a separate fast poll. The shared sender has its own bounded
 waits. Exit may end the harness before a sender receipt; the original process
 end and fresh same-session native notice remain mandatory. Offer acceptance
-and DONE remain separate. An attempted successor launch is never automatically
+and DONE remain separate. After releasing its tty holder, a resumed handoff
+can continue when the local transaction has a pane anchor, a recorded exit
+request, and recorded exit verification. The fresh published receipt must
+match the event, session, retired status and exit evidence. An attempted
+successor launch is never automatically
 repeated, including after a crash or
 unconfirmed initial delivery. Inspect the launcher's pane/receipt before any
 deliberate operator recovery. There is no ambiguous-send override or manual
@@ -277,9 +383,12 @@ actor attribution. An assistant/user deliberately spoofing another actor's
 terminal framing can be ambiguous. Schema validation checks fields and resource
 receipts, not the truth of claims, PR hashes, model identification or operational
 prose; the caller must audit those before requesting retirement.
-Observation consumes only spawn-agent's published `read_response_rows(pane,
-socket)` and `DeliveryError` Python contract. It excludes archived redraws and
-the live composer. Keep the final marker visible until the controller records
+Observation uses spawn-agent's public `read_response_rows(pane, socket)` for
+Codex and `read_response_frame(pane, socket)` for Claude. Both APIs use the
+same capture and composer classifier. The frame API also carries the Claude
+prompt row and visible styling for the second-read comparison.
+Disposition excludes archived redraws and the live composer. Keep the final
+marker visible until the controller records
 DONE. For an ambiguous offer, every resume before the handoff receipt rechecks
 the exact preserved offer and current final marker, even after a recorded DONE
 or DECLINED. A delivered offer may use its recorded disposition on resume.

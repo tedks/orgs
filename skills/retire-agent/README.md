@@ -39,3 +39,13 @@ The 2026-10-18 repair followed this sequence: a redundant ahead shard commit
 was byte identical to remote content; newer receipt states were published to
 master; a differing shard copy was kept on a salvage branch; the shared
 checkout was reset only after those dispositions were verified.
+
+## Isolated retirement tests
+
+Run `scripts/test-retire.py` and `scripts/test-mutations.py` with tmux 3.8.
+Put tmux 3.6a first on `PATH` to check the exit paths on that release. The
+terminal fixtures use isolated servers and require both versions to complete
+retirement. The Claude 2.1.332 bare token footer was measured at 318 columns.
+Synthetic cases cover 318 and 80 columns and keep unmeasured placement,
+styling and suffixes pending. Run the `missing dead pane PID
+accepted` mutation on 3.8, where the server drops that field.

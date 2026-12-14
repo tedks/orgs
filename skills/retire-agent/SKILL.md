@@ -134,11 +134,14 @@ exit, match the immutable shard UUID to that offered ID and the pinned process:
 Codex uses its unique writable CLI rollout descriptor, which only a session
 running in its own process holds (not a client of the app-server daemon); Claude uses its
 per-process session pointer with start/boot identity. Missing or conflicting
-bindings leave the handoff pending without exit input. Verify all pinned
-original processes ended and a fresh native resume notice
-names the immutable shard's same session UUID; an exit transport result alone is
-insufficient. Never kill a session. Do not stop unrelated services or delete
-worktrees, branches, transcripts, or another actor's files.
+bindings leave the handoff pending without exit input. Verify that the pinned
+agent, native cores and pane root have ended, and that the same retained dead
+pane shows a fresh native notice for the immutable shard's UUID. The script
+pins the live server and pane and holds the original Linux PTY across exit
+and resume. Use a pane configured to remain available after exit. A live
+wrapper shell leaves verification pending. Never kill a session. Do not stop
+unrelated services or delete worktrees, branches, transcripts, or another
+actor's files.
 After verified process exit, collect verified owned resources and empty
 childless shells; distinguish a shell from the agent process and preserve any
 active work or unknown child. Record collection receipts in the existing
@@ -167,6 +170,87 @@ them into public issues or PRs. Screens are heuristic: this cannot atomically
 exclude human typing, audit the truth of recovery prose, or independently
 prove a resource owner's release claim.
 
+## Recover a transaction stuck on an unrecognized footer
+
+A transaction whose agent wrote its shard and answered with the exact marker,
+but whose suffix the recognizer did not then know (for example the Claude
+2.1.332 `/clear` hint or bare token count), stays in `requesting` with a null
+disposition. Once the installed retire-agent recognizes that suffix, the plain
+resume recovers it. It rechecks the preserved offer bytes, observes the marker,
+validates the agent shard, publishes the shard and receipt, verifies them on a
+fresh fetch, and sends exit once. It never resends the offer.
+
+The bare token footer was measured at 318 columns in Claude 2.1.332. It is a
+single grey positive integer count ending two columns before the composer
+rule's right edge. Both this footer and the clear hint require the marker
+through the recognized composer prompt to match on a second capture.
+Another row, offset, style or token suffix, or a changed or unavailable
+styled capture, keeps the transaction pending.
+
+Verify first, read-only: the installed skill contains the recognizer fix; the
+pane is the one recorded in the state; a capture from the marker down shows the
+exact `RETIRE-DONE-<event>` as the final assistant block, followed only by a
+recognized suffix row; and the state has no `handoff_receipt` while
+`<event>.shard` sits beside it. Then run once:
+`scripts/retire.sh %PANE --resume STATE`.
+
+Forbidden: `--retry-deferred offer`, `--caller-shard` (an agent shard
+exists), hand-editing state or the shard, and pasting into the pane. If it
+still ends `DONE not observed`, the suffix is another unmeasured form. Capture
+the rows from the marker down, sanitize them into a fixture, and fix the
+recognizer. Do not rerun the resume until something has changed.
+
+### Recover a pending exit on a retained pane
+
+For an ordinary retirement, confirm these facts read-only before resuming.
+
+- The installed skill recognizes the native exit notice in the retained pane,
+  and the private receipt is `pending-exit` for the published shard.
+- The existing state records a submitted exit request or an ambiguous request
+  with actual input, a positive Enter count, and pre-request counts for the
+  shard's session UUID. The request targeted the live pinned process, and
+  all pinned original processes and the pane root have ended.
+- For a state with a tty hold, verify the pre-exit pane identity and holder
+  record. On the recorded server, the same pane is dead and its tty matches the held
+  descriptor. Its native notice names the immutable shard's UUID, and the
+  count for that form exceeds its saved count. Claude's explicit-model
+  notice requires Claude to be the pinned pane root and to be followed by
+  the matching status-0 row from tmux. A reported dead-pane PID must match
+  the pinned root PID.
+
+Run `scripts/retire.sh %PANE --resume STATE` once. It re-verifies the published
+handoff and current exit evidence through observation before publishing the
+retired receipt.
+
+The transaction's helper holds the terminal for at most 40 minutes from
+startup. This covers the maximum 30-minute wait and leaves time for exit
+transport and publication. It releases the descriptor after publication,
+a proven deferral, a controller exit before any attempt was recorded, loss
+of the state or pane identity, or three consecutive failed tmux probes.
+An expired holder leaves the transaction pending.
+
+A legacy state has no `model` baseline. To recover it with a Claude model
+notice, first confirm the held tty proof or the older dead-pane PID proof.
+Check the launcher record
+and start command to establish that this pane was created for the lane and
+held only the pinned harness invocation. Its scrollback must hold exactly
+one notice for the session. Then run
+`scripts/retire.sh %PANE --resume STATE --attest-single-harness-pane` once.
+The flag permits a zero model baseline on that invocation and records a
+private attestation when the model evidence verifies. Supply the flag on each
+resume that relies on legacy model evidence.
+
+Claude can clear the screen at exit and leave just the final notice. If the
+saved model count included a quoted model block that vanished, the single
+genuine notice can leave the count unchanged. The receipt stays pending.
+
+States written before the pane and tty proof was introduced can use the
+original verification when the retained dead pane still reports the pinned
+root PID. If tmux reports an empty PID, or the pane or a recorded tty holder
+is gone, preserve the published shard, pending receipt, and private state.
+Record the missing evidence in the controller record. The shard's verified
+resume command remains available to recover work.
+
 ## Repair verification
 
 Keep handles for running exec calls until they complete or are deliberately
@@ -176,7 +260,8 @@ accepted transfer; parent-shell exit alone is insufficient. Stop only verified
 owned processes, and record pending or unknown descendants as blockers.
 
 Run `scripts/test-retire.py` and `scripts/test-mutations.py` for isolated
-behavior and guard-removal tests. Set `RETIRE_TEST_SHARED_SCRIPTS` to the
+behavior and guard-removal tests using the [tmux requirement](README.md#isolated-retirement-tests).
+Set `RETIRE_TEST_SHARED_SCRIPTS` to the
 published spawn-agent `scripts` directory to verify a dependency checkout;
 the default is this checkout's sibling spawn-agent. The binding readers'
 standalone suites live under `../_shared/native/tests/`; run each `test-*.py`
