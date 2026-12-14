@@ -63,6 +63,9 @@ Orgs is designed to be used via command-line agents in tmux, but can
 also be used from outside tmux (though in the author's experience, the
 messaging protocol here is much slower).
 
+The CEO can temporarily appoint [master control](docs/design/master-control-role.md)
+for cross-project coordination. The role is off by default.
+
 ## Using Orgs with multiple providers
 
 Orgs is designed to be used with multiple intelligence providers. Much
