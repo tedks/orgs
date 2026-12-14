@@ -64,8 +64,9 @@ their own open items. A participating CTO sees only the entries they are
 authorized to receive or have originated. Store references for restricted
 details. Deliver through a private record the recipient can access or an
 existing authorized messaging channel, following its delivery and receipt
-rules. Include the source reference and only the operative words the recipient
-can see. Log confirmed delivery in the operational record. Authority comes
+rules. For delivery by record, a disposition or an entry from the recipient
+that cites the item confirms receipt. Include the source reference and only
+the operative words the recipient can see. Log confirmed delivery. Authority comes
 from the verified source. If the source cannot be verified, the CTO acts only
 within their existing authority and seeks direct confirmation where needed.
 Resolve a purported CEO pause promptly with the CEO and follow the existing
@@ -82,9 +83,10 @@ Independent work proceeds under the CTO's authority.
 
 The role carries no authority to initiate work, command a lane, impose or lift
 a pause, add approvals, interpret a ruling on the CEO's behalf, arbitrate quota,
-or manage host resources. A CTO appointed as holder handles requests from
-their own project directly as CTO. While seated, the holder stays out of
-cross-project council, review, and approval. Recusal from those duties also
+or manage host resources. If the holder is also a CTO, messages to or from
+their own project go directly between that CTO and the other party. For a
+message to several projects, this applies to the holder's own copy. While
+seated, the holder stays out of cross-project council, review, and approval. Recusal from those duties also
 applies in every project to any work the holder routed through the role and
 survives the appointment. A holder who is also a CTO keeps their ordinary
 local duties subject to that recusal. The ordinary authority for recused
