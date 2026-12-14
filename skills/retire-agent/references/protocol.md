@@ -45,8 +45,8 @@ Cogitated, Cooked, Crunched, Sautéed, Worked, and seconds/minutes-plus-seconds
 format. Only the measured default 12-hour AM/PM done time and the measured
 status formats are accepted; unknown verbs, other time layouts, partial status, extra
 prose or later assistant blocks remain pending.
-Claude 2.1.332 renders a short final reply with no duration row. Its only
-suffix row is one right-aligned hint, `new task? /clear to save 276.8k tokens`
+Claude 2.1.332 can render a short final reply with a single right-aligned
+hint, `new task? /clear to save 276.8k tokens`
 (measured at 381 columns), whose last character sits two columns before the
 right end of the composer rule. A pinned Claude target may render exactly that
 row in place of the duration row: a count with one decimal and `k`, padding on
@@ -54,21 +54,34 @@ the left, nothing after it. Text alone is not evidence, because an assistant
 could pad a row to the same shape. By row index, the hint must be the row
 immediately after the marker and immediately above the composer rule, which on
 2.1.332 is the renderer's own status slot; no row, not even a blank or rule-only
-one, may sit between (a blank row there is unmeasured). A second read-only
-`capture-pane -e` must show the same text from the marker's row through the
-rule, so all three come from one frame, and, on the hint row, the renderer's
-measured dark-theme styling: SGR 246
+one, may sit between (a blank row there is unmeasured). A second styled
+capture must show the same ANSI-stripped rows from the marker through the
+composer prompt. The shared cursor-aware classifier must still identify
+the composer at that position. The hint row must carry the renderer's
+measured dark-theme styling of SGR 246
 for the words and 153 for `/clear` and the count (assistant prose renders in the
 default colour). Only ASCII spaces are trimmed. A hint with prose or any other
 trailing cell (such as a no-break space), a second hint, a hint after a duration
 row, one not directly after the marker and above the rule, at another offset or indented like prose,
 unstyled or in another theme, another count format, a frame that changed
-between the two reads, or a failed capture stays pending until measured. The rows below the composer, such as a
+between the two reads, or a failed capture stays pending until measured.
+
+Claude 2.1.332 can also render a bare integer token count (measured at 318
+columns). A pinned Claude target may render exactly one row of ASCII spaces
+followed by a positive integer without leading zeroes and ` tokens`, immediately
+after the marker and immediately above the composer rule. The count ends two
+columns before the rule's right edge. The same second-read proof applies
+through the composer prompt. The styled count row requires spaces before
+SGR `38;5;246` and a foreground reset (`39`)
+immediately after the count. A separator or auto-update suffix belongs to the
+measured duration footer forms. In the bare slot those suffixes, other
+styling or placement, extra rows or cells, a changed frame and a failed or
+timed-out capture all keep completion pending.
+
+The rows below the composer, such as a
 custom status line and the permission-mode row with or without a
 background-agent indicator (`← 1 agent`), are outside the response rows and
 never affect disposition; the same rows above the composer keep it pending.
-This consumer disposition
-rule uses the public shared response-row API; it does not fork its normalizer.
 The observed terminal
 must render an assistant `●` or `•` row marker. Bare wrapped user text and
 live composer text do not count. Unsupported response layouts stay pending.
@@ -370,9 +383,12 @@ actor attribution. An assistant/user deliberately spoofing another actor's
 terminal framing can be ambiguous. Schema validation checks fields and resource
 receipts, not the truth of claims, PR hashes, model identification or operational
 prose; the caller must audit those before requesting retirement.
-Observation consumes only spawn-agent's published `read_response_rows(pane,
-socket)` and `DeliveryError` Python contract. It excludes archived redraws and
-the live composer. Keep the final marker visible until the controller records
+Observation uses spawn-agent's public `read_response_rows(pane, socket)` for
+Codex and `read_response_frame(pane, socket)` for Claude. Both APIs use the
+same capture and composer classifier. The frame API also carries the Claude
+prompt row and visible styling for the second-read comparison.
+Disposition excludes archived redraws and the live composer. Keep the final
+marker visible until the controller records
 DONE. For an ambiguous offer, every resume before the handoff receipt rechecks
 the exact preserved offer and current final marker, even after a recorded DONE
 or DECLINED. A delivered offer may use its recorded disposition on resume.

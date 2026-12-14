@@ -11,11 +11,13 @@ test_suite(
         "//skills/_shared/usage:tripwire_mutation_test",
         "//skills/_shared/usage:tripwire_test",
         "//skills/_shared/usage:usage_boundary_test",
+        "//skills/ask-agent/scripts:agy_metered_test",
         "//tools/crystal:crystal_test",
         "//tools/publication_guard:publication_guard_mutation_test",
         "//tools/publication_guard:publication_guard_test",
         "//tools/quota_reset:monitor_mutation_test",
         "//tools/quota_reset:monitor_test",
+        "//tools/real-desktop:cli_test",
         "//tools/standup:standup_test",
     ],
 )

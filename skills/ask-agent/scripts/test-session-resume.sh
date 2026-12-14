@@ -209,11 +209,11 @@ is "codex resume: argv is exec resume <id> -" "$argv" \
    "$(printf 'exec\nresume\n1e5a4dcb-0000-4000-8000-000000000002\n-')"
 is "codex resume: sid file echoes the id" "$(cat "$T/sid")" "1e5a4dcb-0000-4000-8000-000000000002"
 
-run agy
+run agy --agy-operator
 hasnt "agy plain: NO --log-file (unchanged path)" "$argv" "--log-file"
 hasnt "agy plain: no --conversation"              "$argv" "--conversation"
 is    "agy plain: stderr stays empty"             "$err"  ""
-run agy --session-id-file "$T/sid"
+run agy --agy-operator --session-id-file "$T/sid"
 has "agy + sid file: passes --log-file"           "$argv" "--log-file"
 is  "agy + sid file: id read out of the log"      "$(cat "$T/sid")" "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
@@ -272,13 +272,13 @@ fi
 
 echo "  agy resume verification (the silent-fork guard):"
 STUB_CONV=1e5a4dcb-0000-4000-8000-00000000000a \
-  run agy --resume 1e5a4dcb-0000-4000-8000-00000000000a
+  run agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a
 is "id matches => exit 0" "$rc" "0"
 adjacent --conversation 1e5a4dcb-0000-4000-8000-00000000000a \
   && ok "id matches => passed --conversation" || bad "id matches => passed --conversation" "$argv"
 
 STUB_CONV=99999999-9999-4999-8999-999999999999 \
-  run agy --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid"
+  run agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid"
 is  "silent fork => exit 4"                  "$rc" "4"
 has "silent fork => names both ids"          "$err" "did NOT resume 1e5a4dcb-0000-4000-8000-00000000000a"
 has "silent fork => names the one it got"    "$err" "99999999-9999-4999-8999-999999999999"
@@ -291,20 +291,20 @@ is  "silent fork => sid file is EMPTY, not the stranger" \
     "$(cat "$T/sid")" ""
 has "silent fork => stranger's id still on stderr"  "$err" "99999999-9999-4999-8999-999999999999"
 
-STUB_NO_CONV=1 run agy --resume 1e5a4dcb-0000-4000-8000-00000000000a
+STUB_NO_CONV=1 run agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a
 is  "unverifiable => exit 4 (fails closed)" "$rc" "4"
 has "unverifiable => says why"              "$err" "cannot confirm agy resumed"
 
 # A partial prompt read is the more fundamental problem, so 3 outranks 4.
 STUB_NO_MARKER=1 STUB_CONV=99999999-9999-4999-8999-999999999999 \
-  run agy --resume 1e5a4dcb-0000-4000-8000-00000000000a
+  run agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a
 is  "missing sentinel outranks mismatch => 3" "$rc" "3"
 has "...but the mismatch is still reported"   "$err" "did NOT resume"
 
 # A resume must not be able to widen the --add-dir grant: the granted directory
 # holds the prompt and nothing else, and in particular not the CLI log.
 STUB_CONV=1e5a4dcb-0000-4000-8000-00000000000a \
-  run agy --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid"
+  run agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid"
 granted="$(grep -A1 -x -F -e '--add-dir' "$T/argv" | tail -1)"
 logpath="$(grep -A1 -x -F -e '--log-file' "$T/argv" | tail -1)"
 if [[ -n "$granted" && "$logpath" != "$granted"/* ]]; then
@@ -320,7 +320,7 @@ echo "  the reply outranks the bookkeeping:"
 # way to make every write in that function fail at once.
 : > "$T/argv"
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --session-id-file "$T/sid" -f "$T/prompt.txt" > "$T/out" 2>&-
+    "$SRC" agy --agy-operator --session-id-file "$T/sid" -f "$T/prompt.txt" > "$T/out" 2>&-
 rc=$?
 is "closed stderr + sid file: reply survives" "$(cat "$T/out")" "agy reply"
 is "closed stderr + sid file: exit 0"         "$rc" "0"
@@ -328,7 +328,7 @@ is "closed stderr + sid file: exit 0"         "$rc" "0"
 : > "$T/argv"
 STUB_CONV=1e5a4dcb-0000-4000-8000-00000000000a \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --resume 1e5a4dcb-0000-4000-8000-00000000000a -f "$T/prompt.txt" > "$T/out" 2>&-
+    "$SRC" agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a -f "$T/prompt.txt" > "$T/out" 2>&-
 is "closed stderr + resume: reply survives" "$(cat "$T/out")" "agy reply"
 
 # The destination going read-only mid-run (full disk, remount, quota): startup
@@ -337,7 +337,7 @@ lockdir="$T/lockme"; mkdir -p "$lockdir"
 : > "$T/argv"
 STUB_LOCKDIR="$lockdir" \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --session-id-file "$lockdir/sid" -f "$T/prompt.txt" > "$T/out" 2> "$T/err"
+    "$SRC" agy --agy-operator --session-id-file "$lockdir/sid" -f "$T/prompt.txt" > "$T/out" 2> "$T/err"
 rc=$?
 chmod 0700 "$lockdir"
 is  "unwritable destination: reply survives" "$(cat "$T/out")" "agy reply"
@@ -354,7 +354,7 @@ printf 'STALE-PREVIOUS-ROUND\n' > "$lock2/sid"
 : > "$T/argv"
 STUB_LOCKDIR="$lock2" \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --session-id-file "$lock2/sid" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
+    "$SRC" agy --agy-operator --session-id-file "$lock2/sid" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
 rc=$?
 chmod 0700 "$lock2"
 is "stale id survives a failed write..."  "$(cat "$lock2/sid")" "STALE-PREVIOUS-ROUND"
@@ -369,7 +369,7 @@ dirify="$T/dirify"; mkdir -p "$dirify"
 : > "$T/argv"
 STUB_DIRIFY_TMP="$dirify" \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --session-id-file "$dirify/sid2" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
+    "$SRC" agy --agy-operator --session-id-file "$dirify/sid2" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
 rc=$?
 is "unwritable scratch file: reply survives" "$(cat "$T/out")" "agy reply"
 is "unwritable scratch file: exit 5"         "$rc" "5"
@@ -379,7 +379,7 @@ is "unwritable scratch file: exit 5"         "$rc" "5"
 : > "$T/argv"
 STUB_MKDIR_SID="$T/sid3" \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --session-id-file "$T/sid3" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
+    "$SRC" agy --agy-operator --session-id-file "$T/sid3" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
 rc=$?
 is "destination turned into a dir: reply survives" "$(cat "$T/out")" "agy reply"
 if [[ -d "$T/sid3" ]] && [[ -z "$(find "$T/sid3" -type f)" ]] && (( rc == 5 )); then
@@ -398,7 +398,7 @@ dirify2="$T/dirify2"; mkdir -p "$dirify2"
 : > "$T/argv"
 POSIXLY_CORRECT=1 STUB_DIRIFY_TMP="$dirify2" STUB_NO_CONV=1 \
 PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-    "$SRC" agy --resume 1e5a4dcb-0000-4000-8000-00000000000a \
+    "$SRC" agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a \
     --session-id-file "$dirify2/sid" -f "$T/prompt.txt" > "$T/out" 2>/dev/null
 rc=$?
 is "POSIX mode + failed empty write: reply survives" "$(cat "$T/out")" "agy reply"
@@ -499,7 +499,7 @@ for case in no_conv:STUB_NO_CONV=1 mismatch:STUB_CONV=99999999-9999-4999-8999-99
     name="${case%%:*}"; envset="${case#*:}"
     : > "$T/argv"
     env "$envset" PATH="$BIN:$PATH" STUB_ARGV="$T/argv" \
-        "$SRC" agy --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid" \
+        "$SRC" agy --agy-operator --resume 1e5a4dcb-0000-4000-8000-00000000000a --session-id-file "$T/sid" \
         -f "$T/prompt.txt" > "$T/out" 2>&-
     rc=$?
     is "closed stderr, $name branch: reply survives" "$(cat "$T/out")" "agy reply"

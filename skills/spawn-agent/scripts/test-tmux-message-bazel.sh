@@ -5,6 +5,7 @@ export PYTHONDONTWRITEBYTECODE=1
 # beside the Python suite in scripts/.
 here="$(dirname "$0")"
 if [[ -f "$here/scripts/test-tmux-message.py" ]]; then
-    exec python3 "$here/scripts/test-tmux-message.py"
+    here="$here/scripts"
 fi
-exec python3 "$here/test-tmux-message.py"
+python3 "$here/test-tmux-message.py"
+exec python3 "$here/test-tmux-response-frame.py"

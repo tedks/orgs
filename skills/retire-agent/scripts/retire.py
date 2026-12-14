@@ -50,6 +50,10 @@ _CLAUDE_VERSION_ROW = r' +' + _CLAUDE_AUTO_UPDATE
 # stays pending until it is measured and added here.
 _CLAUDE_CLEAR_HINT_SGR = (r' +\x1b\[38;5;246mnew task\? \x1b\[38;5;153m/clear\x1b\[38;5;246m to save '
                           r'\x1b\[38;5;153m[1-9][0-9]*\.[0-9]k tokens\x1b\[39m')
+# Claude 2.1.332 also renders a bare integer count in the same slot
+# (measured at 318 columns). The duration footer's status suffixes were
+# not measured here. The whole count is in the renderer's grey (246).
+_CLAUDE_BARE_TOKENS_SGR = r' +\x1b\[38;5;246m[1-9][0-9]* tokens\x1b\[39m'
 _SESSION_UUID = r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
 # The launcher passes only --model to Claude. --trust is a separate setup
 # step. Measured selectors are bare aliases or hyphenated model names.
@@ -511,7 +515,9 @@ class Retirement:
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
-        if not callable(getattr(module, 'read_response_rows', None)) or not isinstance(getattr(module, 'DeliveryError', None), type):
+        if (not callable(getattr(module, 'read_response_rows', None))
+                or not callable(getattr(module, 'read_response_frame', None))
+                or not isinstance(getattr(module, 'DeliveryError', None), type)):
             raise Stop('shared screen helper contract unavailable')
         self.screen = module
 
@@ -754,12 +760,24 @@ class Retirement:
         except (Stop, OSError, ValueError, TypeError, IndexError, KeyError):
             return False
 
-    def observe(self):
-        self.verify_identity()
+    def claude_response_frame(self):
         try:
-            rows = self.screen.read_response_rows(self.args.pane, self.state['socket'])
+            frame = self.screen.read_response_frame(self.args.pane, self.state['socket'])
         except self.screen.DeliveryError as error:
             raise Stop('shared observation deferred: ' + error.reason) from error
+        return frame if frame is not None else (None, None, None)
+
+    def observe(self):
+        self.verify_identity()
+        agent = self.state['identity']['process']['agent']
+        prompt = None
+        if agent == 'claude':
+            rows, prompt, _ = self.claude_response_frame()
+        else:
+            try:
+                rows = self.screen.read_response_rows(self.args.pane, self.state['socket'])
+            except self.screen.DeliveryError as error:
+                raise Stop('shared observation deferred: ' + error.reason) from error
         if rows is None:
             return None
         # Archived redraws can contain former UNSENT input; only current
@@ -767,7 +785,6 @@ class Retirement:
         event = self.state['id']
         # Only the final assistant block can establish disposition. The shared
         # API already excludes input; a Claude upper composer rule can remain.
-        agent = self.state['identity']['process']['agent']
         codex_footer_row = re.compile(
             r'(?:  |• )(?:Worked for (?:[1-9][0-9]*h )?(?:[1-9][0-9]*m )?[0-5]?[0-9]s [·•] )?'
             r'(?:(?:[01][0-9]|2[0-3]):[0-5][0-9]|(?:0?[1-9]|1[0-2]):[0-5][0-9] (?:AM|PM))')
@@ -816,34 +833,32 @@ class Retirement:
         # measured Claude frame has its upper rule directly above it, so
         # rows[-1] is that rule. Only ASCII padding is trimmed: any other
         # trailing cell is content and keeps completion pending.
-        # The hint is read by index, not from the filtered tail: it must be the
-        # row immediately after the marker and immediately above the rule, as
-        # measured, so no row (not even a rule-only one) can sit between.
+        # Read the clear hint or bare count by index. It must immediately
+        # follow the marker and immediately precede the rule. Even a blank
+        # or rule-only row between them keeps completion pending.
         rule = rows[-1].rstrip(' ')
-        hint = rows[position + 1].rstrip(' ') if position + 1 < len(rows) else ''
-        claude_hint = (agent == 'claude'
-                       and position + 3 == len(rows)
-                       and len(hint) == len(rule) - 2
-                       and self.claude_hint_rendered(rows, position))
-        if tail and not (codex_footer or claude_footer or claude_hint):
+        status = rows[position + 1].rstrip(' ') if position + 1 < len(rows) else ''
+        claude_status = (prompt is not None
+                         and position + 3 == len(rows)
+                         and len(status) == len(rule) - 2
+                         and self.claude_status_rendered(rows, position, prompt))
+        if tail and not (codex_footer or claude_footer or claude_status):
             return None
         return marker[1]
 
-    def claude_hint_rendered(self, rows, position):
-        """Confirm the renderer's styling on the raw row after the marker.
-
-        The shared reader's rows are the visible screen's leading lines, so
-        rows[position] is visible line position. Marker, hint and rule must be
-        the same text in this second read, so a frame that changed between the
-        two reads stays pending, as does a failed or timed-out capture.
-        """
+    def claude_status_rendered(self, rows, position, prompt):
+        """Confirm the same composer boundary and the status row's styling."""
         try:
-            raw = checked(self.tmux + ['capture-pane', '-e', '-p', '-t', self.args.pane], strip=False).split('\n')
-        except (Stop, OSError, subprocess.SubprocessError):
+            styled_rows, styled_prompt, raw = self.claude_response_frame()
+        except Stop:
             return False
-        plain = [re.sub(r'\x1b\[[0-9;]*m', '', row) for row in raw[position:len(rows)]]
-        return (plain == rows[position:]
-                and bool(re.fullmatch(_CLAUDE_CLEAR_HINT_SGR, raw[position + 1])))
+        if styled_prompt is None or len(styled_rows) != len(rows):
+            return False
+        if styled_rows[position:] != rows[position:] or styled_prompt != prompt:
+            return False
+        status = raw.splitlines()[position + 1]
+        return (bool(re.fullmatch(_CLAUDE_CLEAR_HINT_SGR, status))
+                or bool(re.fullmatch(_CLAUDE_BARE_TOKENS_SGR, status)))
 
     def validate_shard(self, path):
         if path.is_symlink() or not path.is_file() or path.resolve() != self.path.parent / (self.state['id'] + '.shard'):
