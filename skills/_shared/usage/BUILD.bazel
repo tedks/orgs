@@ -52,7 +52,9 @@ _SUITES = {
         data = _PROGRAMS + _COUNT_FIXTURES + sources,
         env_inherit = ["PATH", "TMPDIR"],
         size = "medium" if name.endswith("_mutation_test") else "small",
-        tags = ["no-remote"],
+        # Socket ownership tests need the real owner of each ancestor, including /.
+        # Linux user namespaces can report the host root UID as unmapped.
+        tags = ["no-remote", "no-sandbox"] if name == "quota_service_test" else ["no-remote"],
         visibility = ["//:__pkg__"],
     )
     for name, (entry, sources) in _SUITES.items()
