@@ -3,19 +3,37 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
 
 
 def main():
-    spawn = Path(__file__).resolve().with_name("agent-spawn.sh")
+    if "TEST_SRCDIR" in os.environ:
+        skills = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "skills"
+    else:
+        skills = Path(__file__).resolve().parents[2]
     # Keep the Unix socket path short even in a deep Bazel sandbox.
     with tempfile.TemporaryDirectory(prefix="orgs-spawn-index-", dir="/tmp") as temp:
         root = Path(temp)
         socket = root / "tmux"
         config = root / "agents.toml"
         config.touch()
+
+        # The shell config loader follows symlinks to find its dependencies.
+        # Materialize the declared runfiles so it stays inside the fixture.
+        for relative in (
+            "spawn-agent/scripts/agent-spawn.sh",
+            "spawn-agent/scripts/tmux-ctx.sh",
+            "_shared/config.sh",
+            "_shared/agent_skills_config.py",
+        ):
+            destination = root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(skills / relative, destination)
+        spawn = root / "spawn-agent/scripts/agent-spawn.sh"
+
         env = dict(os.environ, SPAWN_TMUX_SOCKET=str(socket),
                    AGENT_SKILLS_CONFIG=str(config), PYTHONDONTWRITEBYTECODE="1")
         env.pop("TMUX", None)
@@ -31,7 +49,7 @@ def main():
         codex.write_text(
             '#!/bin/sh\n'
             'if [ "$1" = --help ]; then exit 0; fi\n'
-            'printf "spawn-index-fixture-ready\\n"\n'
+            'printf "spawn-index-fixture-ready %s\\n" "$PWD"\n'
             'exec sleep 60\n'
         )
         codex.chmod(0o700)
@@ -56,15 +74,18 @@ def main():
             ], after
             assert [after[0][3], after[2][3]] == [row[3] for row in before], after
             pane = after[1][3]
-            assert tmux("display-message", "-p", "-t", pane, "#{pane_current_path}") == temp
             deadline = time.monotonic() + 3
-            while "spawn-index-fixture-ready" not in tmux("capture-pane", "-p", "-t", pane):
+            while f"spawn-index-fixture-ready {temp}" not in tmux("capture-pane", "-p", "-t", pane):
                 assert time.monotonic() < deadline, "launched Codex fixture never became ready"
                 time.sleep(0.05)
             print(f"PASS: Codex fixture ready at collision:1 {pane}, with original panes intact")
         finally:
             if socket.is_socket():
-                tmux("kill-server")
+                subprocess.run(
+                    ["tmux", "-S", str(socket), "kill-server"], env=env,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=10, check=False,
+                )
 
 
 if __name__ == "__main__":

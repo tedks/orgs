@@ -12,6 +12,7 @@ sh_test(
         "//:skills/_shared/agent_skills_config.py",
         "//:skills/_shared/config.sh",
     ],
+    env_inherit = ["PATH"],
     tags = ["no-remote"],
 )
 

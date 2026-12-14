@@ -5,7 +5,7 @@
   # Shared Bazel pin: bazel_8 at this revision is 8.7.0.
   inputs.nixpkgs-bazel.url = "github:NixOS/nixpkgs/56c02bc00adcf003215cc4bd996d6efaf4cff188";
 
-  outputs = { nixpkgs, nixpkgs-bazel, ... }:
+  outputs = { self, nixpkgs, nixpkgs-bazel, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -169,8 +169,15 @@
         '';
       };
 
-      devShells.${system}.default = pkgs.mkShell {
-        packages = [ nixpkgs-bazel.legacyPackages.${system}.bazel_8 pkgs.bash pkgs.coreutils pkgs.gitMinimal pkgs.nodejs_22 ];
+      devShells.${system} = {
+        default = pkgs.mkShell {
+          packages = [ nixpkgs-bazel.legacyPackages.${system}.bazel_8 pkgs.bash pkgs.coreutils pkgs.gitMinimal pkgs.nodejs_22 ];
+        };
+
+        spawn-agent-tests = pkgs.mkShell {
+          inputsFrom = [ self.devShells.${system}.default ];
+          packages = [ python pkgs.tmux ];
+        };
       };
     };
 }
