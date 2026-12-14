@@ -92,12 +92,14 @@ paste/Enter evidence, and the original process and native session binding.
 Two observations must agree on the visible final DONE marker, composer
 boundary, and the native reply UUID. The statusline snapshot identifies the
 session transcript. Its final main-conversation assistant message must have
-ended its turn with exactly the event marker. Only same-session cost metadata
-and a last-prompt record pointing to that reply may follow it. An unsupported
-or incomplete tail leaves this route pending. The private event records the
-reply UUID and rechecks it at publication and before exit, including on a
-subsequent resume. The ordinary sender, private remote recovery, and
-process-end checks apply throughout.
+ended its turn with exactly the event marker. The parser recognizes
+same-session cost, owner, latch and route records, and checks that any
+last-prompt leaf names either the reply or a main-conversation prompt snapshot
+that directly follows it. An unsupported or incomplete tail leaves this route
+pending. The private event records the reply UUID and rechecks it at publication
+and before exit, including on a subsequent resume. The sender checks it again
+before typing and before Enter. The private remote recovery and process-end
+checks apply throughout.
 The controller never accepts a reported alternate shard path.
 
 If the shared sender reported an ambiguous **offer** after an actual paste and
