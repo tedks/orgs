@@ -4252,7 +4252,7 @@ class Tests(unittest.TestCase):
         path, transcript, reply = self.unrecognized_claude_footer()
         for change in ({'type': 'user'}, {'sessionId': OTHER_FIXTURE_SESSION}, {'type': 'unknown'},
                        {'type': 'last-prompt', 'leafUuid': str(uuid.uuid4())},
-                       {'isSidechain': True, 'uuid': str(uuid.uuid4())}, {'uuid': 'malformed'},
+                       {'uuid': 'malformed'},
                        {'message': dict(reply['message'], stop_reason='tool_use')},
                        {'message': {key: value for key, value in reply['message'].items() if key != 'id'}},
                        {'message': dict(reply['message'], content=[{'type': 'text', 'text': 'stay'}])}):
@@ -4264,6 +4264,14 @@ class Tests(unittest.TestCase):
                 self.assertNotIn('exit', self.state()[1])
         self.assertEqual(self.observed()['pastes'], 1)
         self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
+    def test_attested_claude_footer_refuses_sidechain_reply(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        transcript.write_text(json.dumps(dict(reply, isSidechain=True, uuid=str(uuid.uuid4()))) + '\n')
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('current Claude turn lacks the exact final retirement reply', result.stderr)
+        self.assertNotIn('exit', self.state()[1])
 
     def test_attested_claude_footer_refuses_additional_visible_block(self):
         path, transcript, reply = self.unrecognized_claude_footer()
