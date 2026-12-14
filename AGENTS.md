@@ -69,6 +69,8 @@ Run `nix develop --command bazel test //:portable_tools_test` for the
 Linux x86-64 shell and monitor checks: Crystal, standup, and quota-reset
 monitor tests (including the mutation check), and the Real Desktop
 CLI/protocol tests. The suite is defined in the root `BUILD.bazel`.
+Run `nix develop .#spawn-agent-tests --command bazel test //skills/spawn-agent:agent_spawn_index_test`
+for the launcher collision fixture with the repository's pinned tmux and Python.
 Run `tools/real-desktop/real-desktop proof` on a supported Linux desktop
 host after the locked install for the independent viewer check.
 

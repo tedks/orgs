@@ -452,7 +452,9 @@ if ! "${TMUX_CMD[@]}" has-session -t "$session" 2>/dev/null; then
     echo "Creating tmux session: $session" >&2
     "${TMUX_CMD[@]}" new-session -d -s "$session"
 fi
-pane_id=$("${TMUX_CMD[@]}" new-window -P -F '#{pane_id}' -t "$session" -n "$window" -c "$directory" "$agent_shell_command")
+# The trailing colon asks tmux for the next free index in the session.
+# A bare session name can match an occupied window with the same name.
+pane_id=$("${TMUX_CMD[@]}" new-window -P -F '#{pane_id}' -t "${session}:" -n "$window" -c "$directory" "$agent_shell_command")
 [[ "$pane_id" =~ ^%[0-9]+$ ]] || { echo "Error: invalid spawned pane identity" >&2; exit 1; }
 _cleanup_compact_file="" # child shell now owns cleanup, including failed delivery
 
