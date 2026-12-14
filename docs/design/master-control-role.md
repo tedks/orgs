@@ -64,14 +64,15 @@ their own open items. A participating CTO sees only the entries they are
 authorized to receive or have originated. Store references for restricted
 details. Deliver through a private record the recipient can access or an
 existing authorized messaging channel, following its delivery and receipt
-rules. For delivery by record, a disposition or an entry from the recipient
-that cites the item confirms receipt. Include the source reference and only
-the operative words the recipient can see. Log confirmed delivery. Authority comes
-from the verified source. If the source cannot be verified, the CTO acts only
-within their existing authority and seeks direct confirmation where needed.
-Resolve a purported CEO pause promptly with the CEO and follow the existing
-doctrine for pauses and lifts. The CTO can share a reference to the disposition for the
-holder's next report.
+rules. For delivery by record, the recipient confirms receipt by citing the
+item in their disposition or another record they write. Include the source
+reference and only the operative words the recipient can see. Log confirmed
+delivery in the operational record. Authority comes from the verified source.
+If the source cannot be verified, the CTO acts only within their existing
+authority and seeks direct confirmation where needed. Resolve a purported CEO
+pause promptly with the CEO and follow the existing doctrine for pauses and
+lifts. The CTO can share a reference to the disposition for the holder's next
+report.
 
 The holder routes only the sources above. Project CTOs retain their decisions
 about allocation, sequencing, staffing, provider budgets, and merges, and
