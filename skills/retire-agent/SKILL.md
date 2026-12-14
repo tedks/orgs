@@ -196,9 +196,33 @@ recognized suffix row; and the state has no `handoff_receipt` while
 
 Forbidden: `--retry-deferred offer`, `--caller-shard` (an agent shard
 exists), hand-editing state or the shard, and pasting into the pane. If it
-still ends `DONE not observed`, the suffix is another unmeasured form. Capture
-the rows from the marker down, sanitize them into a fixture, and fix the
-recognizer. Do not rerun the resume until something has changed.
+still ends `DONE not observed` and only footer recognition failed, the
+assigned controller may use the following alternative in an ordinary Claude
+retirement. First establish that the agent chose exit, the agent-authored
+handoff exists, and owned work and resources are checkpointed or transferred.
+Record the recovery command and the reason for using alternate evidence.
+An explicit no-contact or post-marker input hold from the owner takes
+precedence. Write future orders so a cosmetic mismatch alone does not impose
+such a hold.
+
+Run `scripts/retire.sh %PANE --retire --resume STATE --attest-claude-footer`.
+By supplying the flag, the controller attests to the voluntary exit choice
+and that the extra rows are UI. A publication-only marker does not authorize
+the controller to supply the flag. Use it while the original event is still
+awaiting observation, before a completion or handoff has been recorded.
+The tool must independently
+see the same event marker on screen and in the bound Claude session's final
+reply. The suffix and composer boundary must stay stable across both samples. For example, an unfamiliar token-count row with that evidence can
+proceed. A different process in the same pane, a changed reply, or an
+active draft means the sender has no authority to submit exit. The private
+transaction verifies the remote shard. The sender rechecks the bound reply
+before typing the exit command and again before submitting it.
+If the original agent shard is missing, preserve the pending event and resume
+attestation only after recovering the original shard. If the bound final reply
+changes or a hold is issued, preserve the pending event and return the lane to
+its owner for an explicit disposition. After ambiguous exit input, observe
+the original event for process end and the matching native notice. Preserve a sanitized fixture if a reusable
+recognizer fix would benefit other lanes.
 
 ### Recover a pending exit on a retained pane
 

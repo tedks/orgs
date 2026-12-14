@@ -84,7 +84,24 @@ background-agent indicator (`← 1 agent`), are outside the response rows and
 never affect disposition; the same rows above the composer keep it pending.
 The observed terminal
 must render an assistant `●` or `•` row marker. Bare wrapped user text and
-live composer text do not count. Unsupported response layouts stay pending.
+live composer text do not count. Unsupported response layouts stay pending
+on ordinary observation. The controller may attest a cosmetic suffix for
+an existing ordinary Claude retirement with `--attest-claude-footer` on
+resume. This requires an already delivered offer or its preserved positive
+paste/Enter evidence, and the original process and native session binding.
+Two observations must agree on the visible final DONE marker, composer
+boundary, and the native reply UUID. The statusline snapshot identifies the
+session transcript. Its final main-conversation assistant message must have
+ended its turn with exactly the event marker. Its native message ID ties
+separate blocks of that reply together. The parser recognizes
+same-session cost, owner, latch and route records, and checks that any
+last-prompt leaf names either the reply or a main-conversation prompt snapshot
+that directly follows it. An unsupported or incomplete tail leaves this route
+pending. The private event records the reply UUID after validating the original
+agent-authored shard and rechecks it at publication
+and before exit, including on a subsequent resume. The sender checks it again
+before typing and before Enter. The private remote recovery and process-end
+checks apply throughout.
 The controller never accepts a reported alternate shard path.
 
 If the shared sender reported an ambiguous **offer** after an actual paste and

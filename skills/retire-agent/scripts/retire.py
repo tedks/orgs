@@ -356,6 +356,7 @@ class Retirement:
         self.state = None
         self.path = None
         self.exit_verified = False
+        self.observed_claude_reply = None
 
     def git(self, *args, raw=False):
         return checked(['git', '-C', self.repo, *args], strip=not raw)
@@ -623,6 +624,8 @@ class Retirement:
                 raise Stop('handoff verified; shard differs from offered native session ID')
             self.verify_live_pane()
             self.verify_exit_pty_hold()
+            if self.state.get('attested_claude_reply'):
+                self.require_attested_reply()
         payload_path = self.path.parent / (self.state['id'] + '-' + phase + '.txt')
         payload_path.write_text(payload)
         payload_path.chmod(0o600)
@@ -635,6 +638,8 @@ class Retirement:
         control = []
         if phase == 'exit':
             control = ['--literal-exit'] if self.state['identity']['process']['agent'] == 'claude' else ['--typed-command']
+            if self.state.get('attested_claude_reply'):
+                control.extend(['--literal-exit-guard', Path(__file__).resolve().with_name('retire.sh'), self.path])
         try:
             result = run([self.shared / 'tmux-message.sh', 'send', self.args.pane,
                           *control, '--backoff', '--max-wait', '10', '--prompt-file', payload_path], env=self.transport_env())
@@ -760,6 +765,120 @@ class Retirement:
         except (Stop, OSError, ValueError, TypeError, IndexError, KeyError):
             return False
 
+    def claude_final_reply(self):
+        """Identify the current, complete reply from the pinned session's statusline path."""
+        sid = self.state.get('native_session_id')
+        binding = self.verify_native_session(sid)
+        directory = Path(binding['status_dir'])
+        # Statusline publishes an atomic snapshot. Do not infer a transcript from cwd.
+        def read_tail(path, limit, *, whole=False):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                before = os.fstat(fd)
+                if not stat.S_ISREG(before.st_mode) or (whole and before.st_size > limit):
+                    raise Stop('Claude evidence is not a bounded regular file')
+                start = max(0, before.st_size - limit)
+                stream.seek(start)
+                data = stream.read(limit + 1)
+                after = os.fstat(fd)
+                if len(data) != before.st_size - start or before.st_mtime_ns != after.st_mtime_ns:
+                    raise Stop('Claude evidence changed while reading')
+                return (data.split(b'\n', 1)[-1] if start else data), bool(start)
+
+        snapshot_bytes, _ = read_tail(directory / (sid + '.status.json'), 65536, whole=True)
+        snapshot = object_record(snapshot_bytes, 'Claude status snapshot')
+        if snapshot.get('session_id') != sid or snapshot.get('schema_version') != 1:
+            raise Stop('missing matching Claude statusline snapshot')
+        if not isinstance(snapshot.get('transcript_path'), str):
+            raise Stop('missing Claude transcript path')
+        path = Path(snapshot['transcript_path'])
+        roots = {(Path(p).parent.parent / 'projects').resolve() for p in binding['pointer_paths']}
+        if (not path.is_absolute() or path.name != sid + '.jsonl'
+                or path.parent.resolve().parent not in roots):
+            raise Stop('Claude transcript outside pinned project history')
+        tail, truncated = read_tail(path, 1024 * 1024)
+        if not tail.endswith(b'\n'):
+            raise Stop('incomplete Claude transcript tail')
+        leaf = None
+        attachment = None
+        reply = None
+        # A measured Claude tail places a prompt snapshot and session-level
+        # bookkeeping after the final assistant text block.
+        metadata = {'cost-state', 'session-owner', 'atis-latch', 'api-request-route'}
+        before_reply_metadata = {'api-request', 'api-request-blob', 'api-request-shape',
+                                 'data-flow-records', 'last-prompt', 'queue-operation'}
+        valid_uuid = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        for line in reversed(tail.splitlines()):
+            row = object_record(line, 'Claude transcript record')
+            if row.get('sessionId') != sid:
+                if reply is not None:
+                    raise Stop('Claude final message block continuity unavailable')
+                break
+            kind = row.get('type')
+            message = row.get('message')
+            if isinstance(kind, str) and kind in metadata:
+                continue
+            if reply is not None:
+                # The native writer records each API block on its own line.
+                # Recognized bookkeeping cannot hide another block.
+                if isinstance(kind, str) and kind in before_reply_metadata:
+                    continue
+                if kind == 'user' and row.get('isSidechain') is False:
+                    return reply['uuid']
+                if (kind == 'attachment' and row.get('isSidechain') is False
+                        and isinstance(reply['first_parent'], str) and row.get('uuid') == reply['first_parent']):
+                    return reply['uuid']
+                if (kind != 'assistant' or row.get('isSidechain') is not False
+                        or not isinstance(message, dict)):
+                    raise Stop('Claude final message block continuity unavailable')
+                message_id = message.get('id')
+                if not isinstance(message_id, str) or not message_id:
+                    raise Stop('Claude final message block continuity unavailable')
+                if message_id != reply['message_id']:
+                    return reply['uuid']
+                content = message.get('content')
+                if (not isinstance(content, list) or not content
+                        or any(not isinstance(block, dict)
+                               or block.get('type') not in ('thinking', 'redacted_thinking') for block in content)):
+                    raise Stop('Claude final message contains additional non-thinking blocks')
+                reply['first_parent'] = row.get('parentUuid')
+                continue
+            if kind == 'last-prompt' and leaf is None and attachment is None:
+                leaf = row.get('leafUuid')
+                if not isinstance(leaf, str) or not re.fullmatch(valid_uuid, leaf):
+                    break
+                continue
+            if kind == 'attachment' and attachment is None:
+                data = row.get('attachment')
+                if (leaf is None or row.get('uuid') != leaf or row.get('isSidechain') is not False
+                        or not isinstance(data, dict) or data.get('type') != 'prompt_snapshot'):
+                    break
+                attachment = row.get('parentUuid')
+                if not isinstance(attachment, str) or not re.fullmatch(valid_uuid, attachment):
+                    break
+                continue
+            expected_uuid = attachment if attachment is not None else leaf
+            expected = [{'type': 'text', 'text': 'RETIRE-DONE-' + self.state['id']}]
+            reply_uuid = row.get('uuid')
+            message_id = message.get('id') if isinstance(message, dict) else None
+            if (kind == 'assistant' and row.get('isSidechain') is False
+                    and isinstance(message, dict) and message.get('role') == 'assistant'
+                    and message.get('stop_reason') == 'end_turn'
+                    and message.get('content') == expected
+                    and isinstance(message_id, str) and message_id
+                    and (expected_uuid is None or expected_uuid == reply_uuid)
+                    and isinstance(reply_uuid, str) and re.fullmatch(valid_uuid, reply_uuid)):
+                reply = {'uuid': reply_uuid, 'message_id': message_id, 'first_parent': row.get('parentUuid')}
+                continue
+            break
+        if reply is not None and not truncated:
+            return reply['uuid']
+        raise Stop('current Claude turn lacks the exact final retirement reply')
+
+    def require_attested_reply(self):
+        if self.state.get('attested_claude_reply') != self.claude_final_reply():
+            raise Stop('attested Claude reply changed')
+
     def claude_response_frame(self):
         try:
             frame = self.screen.read_response_frame(self.args.pane, self.state['socket'])
@@ -843,7 +962,17 @@ class Retirement:
                          and len(status) == len(rule) - 2
                          and self.claude_status_rendered(rows, position, prompt))
         if tail and not (codex_footer or claude_footer or claude_status):
-            return None
+            if not (getattr(self.args, 'attest_claude_footer', False) and agent == 'claude'
+                    and marker[1] == 'DONE' and prompt is not None):
+                return None
+            reply = self.claude_final_reply()
+            again, current_prompt, _ = self.claude_response_frame()
+            if again != rows or current_prompt != prompt or self.claude_final_reply() != reply:
+                raise Stop('Claude response changed between observations')
+            previous = self.state.get('attested_claude_reply')
+            if previous is not None and previous != reply:
+                raise Stop('attested Claude reply changed')
+            self.observed_claude_reply = reply
         return marker[1]
 
     def claude_status_rendered(self, rows, position, prompt):
@@ -1181,6 +1310,16 @@ class Retirement:
             raise Stop('same retirement event already active')
         if self.args.resume:
             self.load_resume()  # Another controller may have advanced state before this lock.
+        if getattr(self.args, 'attest_claude_footer', False):
+            if (self.state['identity']['process']['agent'] != 'claude'
+                    or self.state.get('offer', {}).get('status') not in ('delivered', 'ambiguous')
+                    or self.state.get('exit') or self.state.get('disposition') == 'DECLINED'
+                    or (not self.state.get('attested_claude_reply')
+                        and (self.state.get('disposition') or self.state.get('handoff_receipt')))
+                    or not self.state.get('pane_anchor') or not self.state.get('native_session_id')):
+                raise Stop('footer attestation requires the original live Claude offer before exit')
+        if self.state.get('attested_claude_reply') and self.args.caller_shard:
+            raise Stop('footer attestation requires the original agent-authored handoff')
         self.event_owned = True
         event = self.state['id']
         self.records = directory / (event + '.publication')
@@ -1228,8 +1367,13 @@ class Retirement:
                         time.sleep(min(self.args.poll, max(0, deadline - time.monotonic())))
                     if disposition is None:
                         disposition = self.observe()  # Include the final polling interval.
+                    if (getattr(self.args, 'attest_claude_footer', False)
+                            and disposition == 'DONE'
+                            and not (self.observed_claude_reply or self.state.get('attested_claude_reply'))):
+                        raise Stop('unfamiliar Claude footer attestation could not be established')
                     self.state['disposition'] = disposition
-                    self.persist()
+                    if not self.observed_claude_reply:
+                        self.persist()
                     self.audit('completion-observed', disposition=disposition)
                     if ambiguous_offer and disposition:
                         self.audit('ambiguous-offer-completion-observed', disposition=disposition,
@@ -1237,6 +1381,8 @@ class Retirement:
                     if disposition != 'DONE':
                         raise Stop('agent declined; author caller shard then --resume --caller-shard' if disposition == 'DECLINED' else 'DONE not observed; resume observes, never resends')
                 if self.state.get('disposition') == 'DONE' and not shard.exists() and not shard.is_symlink():
+                    if self.observed_claude_reply or self.state.get('attested_claude_reply'):
+                        raise Stop('footer attestation requires the original agent-authored shard; preserve the pending event')
                     self.state['agent_shard_missing'] = True
                     self.persist()
                     raise Stop('agent left no shard; author caller shard then --resume --caller-shard')
@@ -1253,6 +1399,17 @@ class Retirement:
             self.verify_identity()
             with locked(self.common / 'retirement.lock'):  # Unique session publication.
                 data, content = self.validate_shard(shard)
+                new_reply = self.observed_claude_reply and not self.state.get('attested_claude_reply')
+                if new_reply:
+                    self.state['attested_claude_reply'] = self.observed_claude_reply
+                if self.state.get('attested_claude_reply'):
+                    if data['session_id'] != self.state['native_session_id']:
+                        raise Stop('attested reply and agent shard name different sessions')
+                    self.require_attested_reply()
+                    if new_reply:
+                        self.persist()
+                        self.audit('controller-attested-footer', disposition='DONE',
+                                   reply_uuid=self.state['attested_claude_reply'])
                 if self.state.get('native_marker_witness'):
                     disposition = self.state.get('disposition')
                     if disposition not in ('DONE', 'DECLINED') or not self.codex_final_marker('RETIRE-' + disposition + '-' + event):
@@ -1414,6 +1571,22 @@ class Retirement:
             self.publish(['receipts/' + receipt.name], index=bool(self.state.get('shard')))
 
 
+def verify_attested_exit(path):
+    state = state_record(path.read_text())
+    args = argparse.Namespace(pane=state['pane'], mode='retire', resume=str(path))
+    retirement = Retirement(args)
+    retirement.path = path
+    retirement.load_resume()
+    state = retirement.state
+    if (state['identity']['process']['agent'] != 'claude' or not state.get('attested_claude_reply')
+            or state.get('disposition') != 'DONE' or not state.get('handoff_receipt')
+            or state.get('exit', {}).get('status') != 'attempting'):
+        raise Stop('attested exit guard requires the active retirement attempt')
+    retirement.verify_live_pane()
+    retirement.verify_exit_pty_hold()
+    retirement.require_attested_reply()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('pane')
@@ -1422,6 +1595,8 @@ def main():
     modes.add_argument('--waiting', action='store_true')
     modes.add_argument('--handoff', nargs=2, metavar=('AGENT', 'MODEL'))
     parser.add_argument('--resume')
+    parser.add_argument('--attest-claude-footer', action='store_true',
+                        help='on an ordinary retirement resume, corroborate an unfamiliar footer with the native final reply')
     parser.add_argument('--attest-single-harness-pane', action='store_true',
                         help='attest one harness invocation in a legacy Claude pane on resume')
     parser.add_argument('--caller-shard', action='store_true')
@@ -1430,6 +1605,9 @@ def main():
     parser.add_argument('--poll', type=float, default=60)
     parser.add_argument('--roles')
     args = parser.parse_args()
+    if args.attest_claude_footer and (not args.resume or args.handoff or args.waiting
+                                     or args.caller_shard or args.retry_deferred):
+        parser.error('--attest-claude-footer requires an ordinary retirement resume without retry or caller substitution')
     if args.attest_single_harness_pane and not args.resume:
         parser.error('--attest-single-harness-pane requires --resume')
     try:
@@ -1466,6 +1644,12 @@ def main():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--verify-attested-exit':
+        try:
+            verify_attested_exit(Path(sys.argv[2]))
+        except (Stop, OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+            sys.exit(2)
+        sys.exit(0)
     if len(sys.argv) == 5 and sys.argv[1] == '--hold-exit-pty':
         try:
             hold_exit_pty(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]))
