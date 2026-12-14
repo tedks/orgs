@@ -53,3 +53,9 @@ log_events:
   who: Ted Smith
   what: started
   comment: ""
+- time: 2026-12-14T16:59:37-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'M2 source import landed in PR #73 at 271728e8b1b2914991f36a324b037088d6b08b7a.
+    The pinned programs are unchanged. M3 host cutover and subsequent migration acceptance
+    remain open.'
