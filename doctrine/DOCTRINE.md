@@ -28,12 +28,13 @@ the whole diff at first review, the fix delta on each round after — never a
 skim, so the trail is always seen; and the next standup adjudicates:
 justified is justified.
 
-When a procedure stalls, name the fact it was meant to establish. If you can
-prove that fact another way, name the recovery operation, log the deviation,
-and finish the work within your authority. For a checkpointed agent, resuming
-the recorded native session recovers its conversation after an ordinary exit.
-First establish who owns the live terminal and whose work a shutdown would
-interrupt. An explicit pause or no-contact order still binds. Hold
+When a procedure stalls, name the fact it was meant to establish. Seek a
+bounded alternate proof of that fact. When you find one, name the recovery
+operation, log the deviation, and finish the work within your authority.
+Before any exit, establish who owns the live terminal and whose work a shutdown
+would interrupt. For a checkpointed agent, resuming the recorded native
+session recovers its conversation after an ordinary exit. An explicit pause
+or no-contact order still binds. Hold
 only the affected lane when evidence is missing, and name the observation
 that would let its owner proceed.
 
@@ -496,10 +497,12 @@ The distilled form, packed verbatim into every role prompt:
 > spawn-agent in their own named tmux windows. Verify live identity and fresh
 > task receipt separately. Use the native same-provider council route and
 > authorize internal helpers explicitly for bounded tasks.
-> When a procedure stalls, establish the same fact another way, name the
-> recovery operation, log the deviation, and finish within your authority.
-> Protect human input before control delivery: input that is changing between two looks means someone is
-> typing, so defer with bounded backoff and a timeout. Stable drafts and
+> A blocked procedure calls for a bounded alternate proof of the same
+> invariant, not identical retries. Name the recovery operation and log the
+> deviation. Finish within your authority and honor an explicit pause or
+> no-contact order. Protect human input before control delivery: input that is
+> changing between two looks means someone is typing, so defer with bounded
+> backoff and a timeout. Stable drafts and
 > modals also defer. Streaming output with an empty composer permits delivery.
 > Ambiguous input after paste means stop. Preserve the outgoing payload and
 > any unresolved attempt privately. Never clear, overwrite or blindly repaste.

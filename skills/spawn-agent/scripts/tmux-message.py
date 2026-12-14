@@ -111,7 +111,7 @@ DIAGNOSTIC_REASONS = frozenset({
     "input-changed-after-paste", "input-changed-before-enter", "modal-after-paste",
     "modal", "human-typing", "existing-input", "unsupported-layout",
     "compact-requires-codex", "compact-refused", "conflicting-command-evidence",
-    "pane-width-changed",
+    "pane-width-changed", "literal-exit-guard-refused",
     "unstable-composer", "input-changed-before-paste", "image-placeholder",
     "receiver-changed", "unresolved-paste", "attempt-state-unavailable",
 })
@@ -1186,6 +1186,19 @@ class Sender:
                     "command_outcome": "completed"}
         raise DeliveryError("receipt-timeout", 3)
 
+    def verify_literal_exit(self):
+        guard = getattr(self.o, "literal_exit_guard", None)
+        if guard is None:
+            return
+        try:
+            result = subprocess.run(guard, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    timeout=3)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise DeliveryError("literal-exit-guard-refused") from error
+        if result.returncode:
+            raise DeliveryError("literal-exit-guard-refused")
+
     def _deliver(self):
         if self.journal is not None:
             blocked = self.journal.unresolved(self.journal.receiver_key(self.tmux) + "-")
@@ -1198,6 +1211,9 @@ class Sender:
                 self.attempt = self.journal.prepare(self.tmux, self.payload)
             except OSError as error:
                 raise DeliveryError("attempt-state-unavailable") from error
+        literal = getattr(self.o, "literal_exit", False)
+        if literal:
+            self.verify_literal_exit()
         # One final sample catches input beginning just after the stable period.
         before, check = self.sample()
         if (check.fingerprint() != inp.fingerprint()
@@ -1211,7 +1227,6 @@ class Sender:
             if not compact_input_is_empty(before, check):
                 raise DeliveryError("input-changed-before-paste")
             return self.deliver_compact()
-        literal = getattr(self.o, "literal_exit", False)
         if literal and (self.payload != "/exit" or check.harness != "claude"):
             raise DeliveryError("literal-exit-requires-claude-exit")
         resume_before = resume_records(before) if literal else Counter()
@@ -1288,6 +1303,8 @@ class Sender:
                 due = start + self.o.submit_delay if last_enter is None else last_enter + self.o.retry_wait
                 if (now >= due and now - evidence_since >= self.o.poll_interval
                         and self.enters < max_enters and not input_disappeared):
+                    if literal:
+                        self.verify_literal_exit()
                     # Refresh receipt AND input immediately before each Enter.
                     confirm, live = self.sample()
                     fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
@@ -1338,6 +1355,8 @@ def options(argv=None):
                           ("poll-interval", 0.25)):
         p.add_argument("--" + name, type=float, default=default)
     p.add_argument("--literal-exit", action="store_true", help="type a bare Claude /exit literally, send at most one Enter, and verify a fresh resume notice")
+    p.add_argument("--literal-exit-guard", nargs=2, metavar=("PROGRAM", "ARG"),
+                   help="require this local verifier to succeed just before typing /exit and before Enter")
     p.add_argument("--backoff", action="store_true", help="wait for stable input within --max-wait instead of exiting on typing")
     p.add_argument("message", nargs="?")
     o, extra = p.parse_known_intermixed_args(argv)
@@ -1346,6 +1365,8 @@ def options(argv=None):
         p.exit(1, json.dumps({"status": "error", "reason": "verify-compact-requires-typed-bare-argument"}) + "\n")
     if extra:
         p.error("unrecognized arguments: " + " ".join(extra))
+    if o.literal_exit_guard and (not o.literal_exit or not Path(o.literal_exit_guard[0]).is_absolute()):
+        p.error("--literal-exit-guard requires --literal-exit and an absolute program path")
     if o.stable_wait is None:
         o.stable_wait = o.submit_delay
     o.stable_window = o.stable_wait

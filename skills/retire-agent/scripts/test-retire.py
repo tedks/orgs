@@ -4201,9 +4201,20 @@ class Tests(unittest.TestCase):
 
     def test_attested_claude_footer_finishes_same_event_once(self):
         path, transcript, reply = self.unrecognized_claude_footer()
-        with transcript.open('a') as stream:
-            for metadata in ({'type': 'last-prompt', 'leafUuid': reply['uuid']}, {'type': 'cost-state'}):
-                stream.write(json.dumps(dict(metadata, sessionId=FIXTURE_SESSION)) + '\n')
+        # Structural projection of a disposable Claude Code transcript. All
+        # IDs and message content are generated fixture values.
+        attachment_uuid = str(uuid.uuid4())
+        reply['message']['id'] = 'fixture-message'
+        thinking = dict(reply, uuid=str(uuid.uuid4()),
+                        message=dict(reply['message'], content=[{'type': 'thinking'}]))
+        metadata = (
+            {'type': 'attachment', 'uuid': attachment_uuid, 'parentUuid': reply['uuid'],
+             'isSidechain': False, 'attachment': {'type': 'prompt_snapshot'}},
+            {'type': 'last-prompt', 'leafUuid': attachment_uuid},
+            {'type': 'session-owner'}, {'type': 'atis-latch'}, {'type': 'api-request-route'}, {'type': 'cost-state'},
+        )
+        rows = [thinking, reply, *metadata]
+        transcript.write_text(''.join(json.dumps(dict(row, sessionId=FIXTURE_SESSION)) + '\n' for row in rows))
         result = self.invoke('--resume', str(path), '--attest-claude-footer')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.state()[1]['attested_claude_reply'], reply['uuid'])
@@ -4238,16 +4249,115 @@ class Tests(unittest.TestCase):
     def test_attested_claude_footer_requires_current_bound_final_reply(self):
         path, transcript, reply = self.unrecognized_claude_footer()
         for change in ({'type': 'user'}, {'sessionId': OTHER_FIXTURE_SESSION}, {'type': 'unknown'},
-                       {'type': 'last-prompt', 'leafUuid': str(uuid.uuid4())}, {'isSidechain': True},
+                       {'type': 'last-prompt', 'leafUuid': str(uuid.uuid4())},
+                       {'isSidechain': True, 'uuid': str(uuid.uuid4())}, {'uuid': 'malformed'},
                        {'message': dict(reply['message'], stop_reason='tool_use')},
                        {'message': dict(reply['message'], content=[{'type': 'text', 'text': 'stay'}])}):
             with self.subTest(change=change):
                 transcript.write_text(json.dumps(reply) + '\n' + json.dumps(dict(reply, **change)) + '\n')
                 result = self.invoke('--resume', str(path), '--attest-claude-footer')
                 self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('current Claude turn lacks the exact final retirement reply', result.stderr)
                 self.assertNotIn('exit', self.state()[1])
         self.assertEqual(self.observed()['pastes'], 1)
         self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
+    def test_attested_claude_footer_refuses_additional_visible_block(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        reply['message']['id'] = 'fixture-message'
+        previous = dict(reply, uuid=str(uuid.uuid4()),
+                        message=dict(reply['message'], content=[{'type': 'text', 'text': 'extra'}]))
+        transcript.write_text(json.dumps(previous) + '\n' + json.dumps(reply) + '\n')
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('Claude final message contains additional non-thinking blocks', result.stderr)
+        self.assertNotIn('exit', self.state()[1])
+
+    def test_attested_claude_footer_requires_transcript_under_pinned_projects(self):
+        path, transcript, _ = self.unrecognized_claude_footer()
+        snapshot = transcript.parents[2] / 'session-state' / (FIXTURE_SESSION + '.status.json')
+        outside = self.directory / 'other-projects' / 'fixture' / transcript.name
+        outside.parent.mkdir(parents=True)
+        outside.write_bytes(transcript.read_bytes())
+        data = json.loads(snapshot.read_text())
+        for candidate in (outside, transcript.with_name('wrong.jsonl')):
+            snapshot.write_text(json.dumps(dict(data, transcript_path=str(candidate))))
+            result = self.invoke('--resume', str(path), '--attest-claude-footer')
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('Claude transcript outside pinned project history', result.stderr)
+            self.assertNotIn('exit', self.state()[1])
+
+    def test_attested_claude_footer_refuses_unknown_offer_input(self):
+        path, _, _ = self.unrecognized_claude_footer()
+        _, state = self.state()
+        state['offer'].update(status='ambiguous', enters=0)
+        path.write_text(json.dumps(state))
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('ambiguous offer lacks pinned positive input evidence', result.stderr)
+        self.assertNotIn('exit', self.state()[1])
+
+    def test_attested_claude_footer_rechecks_before_publication(self):
+        path, transcript, _ = self.unrecognized_claude_footer()
+        before = "                data, content = self.validate_shard(shard)\n"
+        after = before + ("                Path(" + repr(str(transcript)) + ").write_text('{}\\n')\n")
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(self.instrument(before, after))}):
+            result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertNotIn('handoff_receipt', self.state()[1])
+        self.assertNotIn('exit', self.state()[1])
+
+    def test_attested_claude_footer_refuses_cached_completion(self):
+        path, _, _ = self.unrecognized_claude_footer()
+        _, state = self.state()
+        recorded = {'disposition': 'DONE'}
+        handoff = {'handoff_receipt': 'receipts/' + state['id'] + '.json',
+                   'shard': 'waiting/fixture.md', 'shard_hash': '0' * 40}
+        for evidence in (recorded, handoff):
+            path.write_text(json.dumps(dict(state, **evidence)))
+            result = self.invoke('--resume', str(path), '--attest-claude-footer')
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('footer attestation requires the original live Claude offer before exit', result.stderr)
+            self.assertNotIn('exit', self.state()[1])
+
+    def assert_attested_exit_guard(self, check):
+        path, transcript, _ = self.unrecognized_claude_footer()
+        # Interpose immediately around the real transport's guard invocation.
+        # Before the chosen input boundary, supersede the Claude reply.
+        wrapper = Path(self.env['RETIRE_SPAWN_SKILL']) / 'scripts/tmux-message.sh'
+        original = wrapper.with_name('timing-wrapper')
+        wrapper.rename(original)
+        verifier = wrapper.with_name('verifier')
+        count = wrapper.with_name('guard-count')
+        entry = Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh')))
+        verifier.write_text(
+            '#!/usr/bin/env python3\nimport os,sys\nfrom pathlib import Path\n'
+            f'count=Path({str(count)!r})\n'
+            'n=int(count.read_text())+1 if count.exists() else 1\n'
+            'count.write_text(str(n))\n'
+            f'if n == {check}: Path({str(transcript)!r}).write_text("{{}}\\n")\n'
+            f'os.execv({str(entry)!r}, [{str(entry)!r}, sys.argv[1]])\n')
+        verifier.chmod(0o700)
+        wrapper.write_text(
+            '#!/usr/bin/env python3\nimport os,sys\nargs=sys.argv[1:]\n'
+            'if "--literal-exit-guard" in args:\n'
+            f'    args[args.index("--literal-exit-guard")+1]={str(verifier)!r}\n'
+            f'os.execv({str(original)!r}, [{str(original)!r}, *args])\n')
+        wrapper.chmod(0o700)
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        attempt = self.state()[1]['exit']
+        self.assertEqual(attempt['reason'], 'literal-exit-guard-refused')
+        self.assertEqual(attempt['input_attempted'], check == 2)
+        self.assertEqual(attempt['status'], 'ambiguous' if check == 2 else 'deferred')
+        self.assertEqual(attempt['enters'], 0)
+        self.assertEqual(self.observed().get('exit_enters', 0), 0)
+
+    def test_attested_claude_footer_guard_before_typing(self):
+        self.assert_attested_exit_guard(1)
+
+    def test_attested_claude_footer_guard_before_enter(self):
+        self.assert_attested_exit_guard(2)
 
     def test_stuck_ambiguous_claude_hint_transaction_recovers_with_plain_resume(self):
         self.assert_stuck_ambiguous_claude_status_recovers_with_plain_resume('claude-hint-ambiguous')

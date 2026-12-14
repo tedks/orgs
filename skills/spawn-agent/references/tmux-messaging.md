@@ -317,6 +317,13 @@ not a submitted user row. The retirement caller separately verifies the
 original harness processes ended. A modal, mixed input or missing fresh notice
 preserves the attempt for inspection; do not retype it blindly.
 
+A retirement controller can supply `--literal-exit-guard PROGRAM ARG` with
+the absolute path to a local read-only verifier and one argument. The sender
+runs it after readiness and again before Enter, immediately followed by fresh
+composer checks. A failed or timed-out verification defers before input or
+preserves an ambiguous typed command with zero Enters. The verifier's output
+does not enter the sender's receipt.
+
 The compatibility `paste_attempted` field also means a literal input attempt
 in this mode. A successful literal exit reports `transport: "literal"` and
 `receipt: "command"`. Example: `tmux-message send %PANE --literal-exit /exit`.
