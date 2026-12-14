@@ -76,11 +76,14 @@ trips, or the acceptance evidence is in hand. An explicit pause is absolute
 and outlives whatever caused it (a quota reset, a reviewer returning, a
 peer finishing) until the same authority lifts it.
 
-At DONE the controller acts in one of exactly two ways: assign the next
-authorized bounded mission, or record in the roster that the lane is idle
-and why. A lane left in limbo is a controller defect; a lane that quietly
-expands its own mission is a lane defect. Standby must be distinguishable
-from active at a glance.
+When the controller accepts a finished lane's evidence, it thanks the agent
+promptly and starts retirement in the same turn, independently of merge or
+retirement-tool success. A named next authorized mission or a review dependency
+that needs this exact context may retain the lane instead. Record the concrete
+reason, owner, and event or next checkpoint in the existing roster; reconcile
+it at that checkpoint. A numeric timeout does not authorize exit. DONE alone
+does not prove package acceptance. A lane left in limbo is a controller defect;
+a lane that quietly expands its own mission is a lane defect.
 
 ### Tempo
 
@@ -107,6 +110,15 @@ The practical rules are:
   most two concurrent tactical workers per lane; the roster may set a tighter
   limit or explicitly authorize a different bound. Review seats are separate
   roles, with their own budget, not extra editing workers.
+- Dispatch named operational leads, implementers and expressly requested audit
+  lanes through [`spawn-agent`](../skills/spawn-agent/SKILL.md#named-lane-dispatch).
+  Each gets its own named, interactive tmux window, the requested model and
+  its assigned worktree. The same-provider council seat uses its native
+  council route. An assigning lead or operator may explicitly request an
+  internal helper for a bounded task whose evidence covers that task alone.
+  Keep ownership of the named lane and its package with the interactive
+  session. Use tier to select capability and the assignment to select the
+  dispatch route.
 - A fresh context with a precise brief beats a full context with the right history. New work gets a new worker; a finished worker is continued only when the next task needs the exact context it holds.
 - Compaction follows the binding's lifecycle controls. Save durable state first;
   if external control is required, request it and wait rather than pretending
@@ -213,15 +225,13 @@ evidence.
 
 Before control delivery, inspect the composer twice, one settle window
 apart. Input that is changing means someone is typing: defer with bounded
-backoff and a stated timeout. Input that is unchanged is a stale draft: never
-clear or overwrite it, but do not wait on it either; append the payload
-after it and submit both, recording that a draft was co-submitted (its
-length, never its contents). Two messages landing back to back is
-acceptable; a delivery blocked for hours behind a stale line is not. A modal
-still defers. Streaming agent output with an empty composer permits
-delivery. If input becomes ambiguous after a paste, do not submit, clear,
-overwrite or blindly repaste it. Preserve the outgoing payload privately for
-deliberate retry; never record unfinished human text or keys. Screen inspection has races;
+backoff and a stated timeout. A stable draft also defers. The sender
+preserves it without appending, submitting or clearing it. A modal still
+defers. Streaming agent output with an empty composer permits delivery.
+When paste evidence is ambiguous, stop and preserve the outgoing payload
+and any stranded-paste record privately. Never clear, overwrite or blindly
+repaste. Resolve the attempt only with independent evidence. Keep unfinished
+human text and keys out of records. Screen inspection has races;
 bindings must state their limits and cannot promise atomic typing exclusion.
 Transport exit zero is not application receipt: verify submitted history or
 an explicit pending queue for the exact message. A queued message is received,
@@ -300,6 +310,20 @@ authority: existing limits on money, keys and outward acts still apply. The
 agent may pursue its own interests then without holding project leases or
 acting on a transferred package.
 
+Acceptance of finished work starts the controller's closeout responsibility:
+send personal thanks promptly, then initiate the retirement offer and private
+recovery workflow in the same turn. Thanks are separate from operational
+instructions and do not wait for a merge, shard push, or tool repair. The
+controller owns any blocked closeout through verified collection; a failed
+procedure is not an idle-lane disposition. Name the failed assumption and the
+invariant it protects, seek a bounded alternative proof within authority,
+and record its result and stop condition. Retry only with new evidence, a
+changed hypothesis, or a changed condition; never weaken identity, privacy,
+human-input, voluntary-exit, or process-end guards. A paused mission stays
+paused. Retain a lane only for a named authorized next assignment or review
+dependency needing its exact context, with its owner and next event/checkpoint
+in the existing roster.
+
 Controller states such as `HANDOFF_PENDING`, `WAITING_LIST` and `EXIT_READY`
 track the waiting-list entry, receipts and choices; they do not grant the
 agent's own time. Controller fetch verification updates the receipt state and
@@ -307,8 +331,11 @@ is required before sending an exit command, but it does not move the session
 ahead on the waiting list. A pending exit records that the controller still
 needs proof of process end and resource release; it is not a pending work
 assignment. The controller thanks the lane. If the agent chooses to leave and
-asks for exit, a peer sends the harness command, confirms process end and
-resource release, then marks the lane RETIRED. If the agent keeps the session,
+asks for exit, a peer sends the harness command, confirms process end, then
+collects verified owned resources and empty childless shells before marking
+the lane RETIRED. Preserve worktrees, branches, and evidence unless their
+removal is separately authorized. Never kill the agent. If the agent keeps
+the session,
 the controller records that choice; either way, the waiting-list place remains
 until Ted drains it. Public audit records cite sanitized evidence, never
 private session content.
@@ -452,15 +479,23 @@ The distilled form, packed verbatim into every role prompt:
 > anything, depend only on published contracts, and if you had to find it in
 > the source, file the docs bug. Write what you can defend. Delegate explicit
 > authority and stop conditions; bound workers and review each task's diff.
-> Tie acceptance to source/head evidence. Protect human input before control
+> Tie acceptance to source/head evidence. When the controller accepts
+> finished work, thank the agent promptly and initiate retirement in the
+> same turn unless a named authorized next mission or review dependency needs
+> its exact context; record the owner and next checkpoint for a retained lane.
+> Dispatch named leads, implementers and requested audit lanes through
+> spawn-agent in their own named tmux windows. Verify live identity and fresh
+> task receipt separately. Use the native same-provider council route and
+> authorize internal helpers explicitly for bounded tasks.
+> A blocked procedure calls for a bounded alternate proof of the same
+> invariant, not identical retries. Protect human input before control
 > delivery: input that is changing between two looks means someone is
-> typing, so defer with bounded backoff and a timeout; input that is
-> unchanged is a stale draft, so append your payload and submit both, never
-> clearing or overwriting it; a modal defers. Streaming output with an empty
-> composer permits delivery. Ambiguous input after a paste means stop: never
-> submit, clear, overwrite or blindly repaste. Keep the outgoing payload private;
-> never log unfinished human input. Transport success is not receipt: verify
-> the exact message in submitted history or an explicit pending queue. A
+> typing, so defer with bounded backoff and a timeout. Stable drafts and
+> modals also defer. Streaming output with an empty composer permits delivery.
+> Ambiguous input after paste means stop. Preserve the outgoing payload and
+> any unresolved attempt privately. Never clear, overwrite or blindly repaste.
+> A pending file alone never authorizes replay. Keep unfinished human input out of records.
+> Verify the exact message in submitted history or an explicit pending queue. A
 > queue receipt is not action completion. Retry submission only for exact
 > own unsent payload with no unrelated input/modal, keeping the same event id;
 > recipients check prior disposition before acting. Screen polling has races,
@@ -510,8 +545,12 @@ The distilled form, packed verbatim into every role prompt:
 > public remote.
 > A question is not a cancellation: answer and re-enter the mission; only the named
 > authority's explicit pause, a tripped stop condition or the acceptance
-> evidence in hand ends it, and a pause outlives quota resets. At DONE, assign the next
-> bounded mission or record the lane idle. Favor shelling out: pick the tier
+> evidence in hand ends it, and a pause outlives quota resets. On acceptance,
+> thank the agent promptly and initiate retirement in the same turn; retain
+> the lane only for a named authorized next assignment or review dependency
+> needing its context, with owner and next checkpoint recorded. A procedure
+> blockage calls for bounded invariant-preserving reorientation, not repeated
+> identical retries or abandoned collection. Favor shelling out: pick the tier
 > for the task and keep Frontier context for judgment. At each boundary
 > inspect the diff, release owned resources, push, rewrite the current-state
 > header, then continue, compact, hand off or retire explicitly. Report

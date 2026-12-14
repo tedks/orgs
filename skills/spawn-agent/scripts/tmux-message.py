@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,34 @@ def resume_records(frame):
     return Counter(session.lower() for session in CLAUDE_RESUME.findall(styles.strip_ansi(frame.history or frame.raw)))
 
 
+# Codex 0.170.0 renders these as standalone info/error history rows.
+COMPACT_COMPLETED = re.compile(
+    r"• Context compacted(?: · (?:[0-9]+h [0-9]{2}m [0-9]{2}s|[0-9]+m [0-9]{2}s|[0-9]+s))?"
+)
+COMPACT_REFUSED = "■ '/compact' is disabled while a task is in progress."
+
+
+def compact_records(frame, inp):
+    """Count exact notices above the composer, with visible counts separately."""
+    visible = frame.raw.splitlines()
+    history = (frame.history or frame.raw).splitlines()
+    first_visible = len(history) - len(visible)
+    notices, visible_notices = Counter(), Counter()
+    for index, raw in enumerate(history[:first_visible + inp.start]):
+        row = styles.strip_ansi(raw).rstrip(" ")
+        if COMPACT_COMPLETED.fullmatch(row):
+            outcome = "completed"
+        elif row == COMPACT_REFUSED:
+            outcome = "refused"
+        else:
+            continue
+        notice = (outcome, row)
+        notices[notice] += 1
+        if index >= first_visible:
+            visible_notices[notice] += 1
+    return notices, visible_notices
+
+
 def normalized(text):
     # Line wrapping, indentation and terminal padding do not identify a message.
     return "".join(text.split())
@@ -57,6 +86,9 @@ class Frame:
     x: int
     y: int
     history: str = ""
+    width: int = 0
+    height: int = 0
+    command: str = ""
 
 
 @dataclass
@@ -67,13 +99,420 @@ class Input:
     end: int = 0
     cursor: tuple = (0, 0)
     harness: str = ""
+    agy_model: str = ""
+    agy_hint: str = ""
 
     def fingerprint(self):
         # Relative cursor: output scrolling above the input is not human typing.
         return self.kind, self.text, self.cursor, self.harness
 
 
+DIAGNOSTIC_SCHEMA = "tmux-message-structure-v1"
+DIAGNOSTIC_REASONS = frozenset({
+    "none",
+    "mixed-input-after-paste", "receipt-timeout", "paste-not-observed",
+    "input-changed-after-paste", "input-changed-before-enter", "modal-after-paste",
+    "modal", "human-typing", "existing-input", "unsupported-layout",
+    "compact-requires-codex", "compact-refused", "conflicting-command-evidence",
+    "pane-width-changed", "pane-geometry-changed",
+    "unstable-composer", "input-changed-before-paste", "image-placeholder",
+    "receiver-changed", "unresolved-paste", "attempt-state-unavailable",
+})
+DIAGNOSTIC_STYLES = frozenset({"bold", "dim", "italic", "underline", "inverse", "fg", "bg"})
+DIAGNOSTIC_MAX_ROWS = 12
+DIAGNOSTIC_MAX_CELLS = 160
+DIAGNOSTIC_MAX_SAMPLES = 16
+DIAGNOSTIC_MAX_BYTES = 65536
+DIAGNOSTIC_MAX_ELAPSED_MS = 2147483647
+DIAGNOSTIC_MAX_STYLE_SPANS = 32
+
+
+def _diagnostic_sgr(flags, params):
+    """Normalize numeric SGR to a small vocabulary; never retain parameters."""
+    result = set(flags)
+    index = 0
+    while index < len(params):
+        code = params[index]
+        if code == 0:
+            result.clear()
+        elif code in (1, 2, 3, 4, 7):
+            result.add({1: "bold", 2: "dim", 3: "italic", 4: "underline", 7: "inverse"}[code])
+        elif code == 22:
+            result.difference_update(("bold", "dim"))
+        elif code in (23, 24, 27):
+            result.discard({23: "italic", 24: "underline", 27: "inverse"}[code])
+        elif code == 39:
+            result.discard("fg")
+        elif code == 49:
+            result.discard("bg")
+        elif code in (38, 48):
+            result.add("fg" if code == 38 else "bg")
+            # Extended RGB/index parameters are colors, not independent SGR
+            # style toggles. Keep neither their values nor their positions.
+            if index + 1 < len(params) and params[index + 1] == 5:
+                if index + 2 >= len(params):
+                    return None
+                index += 2
+            elif index + 1 < len(params) and params[index + 1] == 2:
+                if index + 4 >= len(params):
+                    return None
+                index += 4
+            else:
+                return None
+        elif 30 <= code <= 37 or 90 <= code <= 97:
+            result.add("fg")
+        elif 40 <= code <= 47 or 100 <= code <= 107:
+            result.add("bg")
+        index += 1
+    return sorted(result & DIAGNOSTIC_STYLES)
+
+
+def _diagnostic_row(raw):
+    """Return width-preserving placeholders and allowlisted style spans only."""
+    layout, spans, flags = [], [], []
+    cells = 0
+    index = 0
+    truncated = False
+    while index < len(raw):
+        char = raw[index]
+        if char == "\x1b":
+            match = re.match(r"\x1b\[([0-9;]{0,32})m", raw[index:])
+            if match is None:
+                return None
+            params = [int(part or "0") for part in match.group(1).split(";")]
+            flags = _diagnostic_sgr(flags, params)
+            if flags is None:
+                return None
+            index += len(match.group(0))
+            continue
+        if char == "\t":
+            replacement = "\t"
+            width = 1
+        elif char == " ":
+            replacement = " "
+            width = 1
+        elif unicodedata.category(char) in {"Mn", "Me"} or unicodedata.combining(char):
+            index += 1
+            continue
+        elif (unicodedata.category(char) in {"Cc", "Cf", "Cs", "Co", "Cn"}
+              or char in {"\u2028", "\u2029"}):
+            return None
+        elif char.isspace():
+            replacement = " "
+            width = 1
+        else:
+            width = max(1, min(2, styles.cell_width(char)))
+            replacement = "#" * width
+        if cells + width > DIAGNOSTIC_MAX_CELLS:
+            truncated = True
+            break
+        if flags and (not spans or spans[-1]["end"] != cells or spans[-1]["flags"] != flags):
+            if len(spans) >= DIAGNOSTIC_MAX_STYLE_SPANS:
+                truncated = True
+                break
+        layout.append(replacement)
+        if flags:
+            if spans and spans[-1]["end"] == cells and spans[-1]["flags"] == flags:
+                spans[-1]["end"] += width
+            else:
+                spans.append({"start": cells, "end": cells + width, "flags": list(flags)})
+        cells += width
+        index += 1
+    return {"layout": "".join(layout), "styles": spans}, truncated
+
+
+def structural_sample(frame, inp, phase, elapsed_ms):
+    """Sanitize an already sampled composer; never store raw pane text/escapes."""
+    kind = inp.kind if inp.kind in {"empty", "text", "suggestion", "modal", "unknown"} else "unknown"
+    harness = inp.harness if inp.harness in {"codex", "claude"} else "unknown"
+    width = frame.width if isinstance(frame.width, int) and 0 <= frame.width <= 1000 else 0
+    height = frame.height if isinstance(frame.height, int) and 0 <= frame.height <= 1000 else 0
+    cursor = [min(1000, max(0, value)) if isinstance(value, int) else 0 for value in inp.cursor[:2]]
+    sample = {"phase": phase, "elapsed_ms": min(DIAGNOSTIC_MAX_ELAPSED_MS, max(0, int(elapsed_ms))),
+              "dimensions": [width, height], "cursor": cursor, "kind": kind,
+              "harness": harness, "structure": "unavailable", "rows": [],
+              "markers": [], "predicates": {}}
+    if kind in {"unknown", "modal"} or not 0 <= inp.start < inp.end:
+        return sample
+    # composer() uses splitlines(). If control characters change that row
+    # count, refuse structure rather than indexing a different raw region.
+    split = frame.raw.splitlines()
+    newline_rows = frame.raw.split("\n")
+    if newline_rows and newline_rows[-1] == "":
+        newline_rows.pop()
+    if (len(split) != len(newline_rows)
+            or len(styles.strip_ansi(frame.raw).splitlines()) != len(split)
+            or inp.end > len(split)):
+        return sample
+    raw_rows = split[inp.start:inp.end]
+    first = styles.strip_ansi(raw_rows[0])
+    expected_prompt = "›" if harness == "codex" else "❯" if harness == "claude" else ""
+    if (not expected_prompt or not (first.startswith(expected_prompt + " ")
+                                or first.startswith(expected_prompt + "\u00a0"))):
+        return sample
+    truncated = len(raw_rows) > DIAGNOSTIC_MAX_ROWS
+    for raw in raw_rows[:DIAGNOSTIC_MAX_ROWS]:
+        result = _diagnostic_row(raw)
+        if result is None:
+            sample["rows"] = []
+            return sample
+        row, cut = result
+        sample["rows"].append(row)
+        truncated |= cut
+    if not sample["rows"]:
+        return sample
+    sample["structure"] = "truncated" if truncated else "available"
+    # Marker names and bounded numeric counts are protocol structure, not text.
+    if harness in {"codex", "claude"}:
+        sample["markers"].append({"type": harness + "_prompt", "count": 1})
+    for name, pattern in (
+        ("pasted_content", r"\[Pasted Content ([0-9]{1,7}) chars\]"),
+        ("pasted_text", r"\[Pasted text #[0-9]{1,7} \+([0-9]{1,7}) lines\]"),
+        ("image", r"\[Image #([0-9]{1,7})\]"),
+    ):
+        for index, match in enumerate(re.finditer(pattern, inp.text, re.I)):
+            if index >= 4:
+                break
+            sample["markers"].append({"type": name, "count": min(100000, int(match.group(1)))})
+    return sample
+
+
+class StructuralDiagnostic:
+    """Bounded sanitized observations in memory; no disk access until finish."""
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.started = clock, clock()
+        self.pre_paste = None
+        self.post_paste = []
+        self.events = []
+        self.truncated = False
+
+    def observe(self, frame, inp, phase):
+        try:
+            sample = structural_sample(frame, inp, phase, (self.clock() - self.started) * 1000)
+        except DeliveryError:
+            raise
+        except Exception:
+            sample = {"phase": phase, "elapsed_ms": 0, "dimensions": [0, 0],
+                      "cursor": [0, 0], "kind": "unknown", "harness": "unknown",
+                      "structure": "unavailable", "rows": [], "markers": [], "predicates": {}}
+        if phase == "post_paste":
+            self.post_paste.append(sample)
+            if len(self.post_paste) > DIAGNOSTIC_MAX_SAMPLES:
+                self.post_paste.pop(0)
+                self.truncated = True
+        else:
+            self.pre_paste = sample
+
+    def predicate(self, name, value):
+        if name not in {"input_evidence", "pre_enter_ownership", "receipt_new", "command_completion", "ready"}:
+            return
+        sample = self.post_paste[-1] if self.post_paste else self.pre_paste
+        if sample is not None:
+            sample["predicates"][name] = bool(value)
+
+    def event(self, name):
+        if name in {"paste", "enter"} and len(self.events) < 8:
+            self.events.append({"type": name, "elapsed_ms": min(DIAGNOSTIC_MAX_ELAPSED_MS,
+                                                                     max(0, int((self.clock() - self.started) * 1000)))})
+
+    def to_bytes(self, outcome, reason, input_method, enters):
+        record = {"schema": DIAGNOSTIC_SCHEMA,
+                  "outcome": outcome if outcome in {"delivered", "ambiguous", "deferred"} else "other",
+                  "reason": reason if reason in DIAGNOSTIC_REASONS else "other",
+                  "input_method": input_method if input_method in {"paste", "typed"} else "other",
+                  "enters": min(2, max(0, int(enters))), "pre_paste": self.pre_paste,
+                  "post_paste": list(self.post_paste), "events": list(self.events),
+                  "truncated": self.truncated}
+        while True:
+            data = json.dumps(record, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+            if len(data) + 1 <= DIAGNOSTIC_MAX_BYTES:
+                return data + b"\n"
+            if record["post_paste"]:
+                record["post_paste"].pop(0)
+                record["truncated"] = True
+            else:
+                record["pre_paste"] = None
+                record["truncated"] = True
+
+
+class DiagnosticFile:
+    """A pre-reserved owner-only file; cleanup is bound to its inode."""
+    def __init__(self, directory_fd, fd, name):
+        self.directory_fd, self.fd, self.name = directory_fd, fd, name
+        identity = os.fstat(fd)
+        self.identity = (identity.st_dev, identity.st_ino)
+        self.closed = False
+
+    @classmethod
+    def reserve(cls, path):
+        if not isinstance(path, Path) or not path.is_absolute() or len(path.parts) < 3:
+            raise ValueError("unsafe-diagnostic-path")
+        parts = path.parts[1:]
+        if any(part in {"", ".", ".."} for part in parts):
+            raise ValueError("unsafe-diagnostic-path")
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory_fd = os.open("/", flags)
+        try:
+            for part in parts[:-1]:
+                next_fd = os.open(part, flags, dir_fd=directory_fd)
+                os.close(directory_fd)
+                directory_fd = next_fd
+            mode = os.fstat(directory_fd)
+            if (mode.st_uid != os.getuid() or not stat.S_ISDIR(mode.st_mode)
+                    or stat.S_IMODE(mode.st_mode) != 0o700):
+                raise ValueError("unsafe-diagnostic-path")
+            fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory_fd)
+            try:
+                reserved = cls(directory_fd, fd, parts[-1])
+            except Exception:
+                os.close(fd)
+                raise
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                reserved.abort()
+                raise
+            return reserved
+        except Exception:
+            try:
+                os.close(directory_fd)
+            except OSError:
+                pass
+            raise
+
+    def _name_is_own(self):
+        try:
+            now = os.stat(self.name, dir_fd=self.directory_fd, follow_symlinks=False)
+            return (now.st_dev, now.st_ino) == self.identity
+        except OSError:
+            return False
+
+    def _remove_if_own_name(self):
+        if self._name_is_own():
+            try:
+                os.unlink(self.name, dir_fd=self.directory_fd)
+            except OSError:
+                pass
+
+    def abort(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+        self._remove_if_own_name()
+        try:
+            os.close(self.directory_fd)
+        except OSError:
+            pass
+
+    def finish(self, diagnostic, outcome, reason, input_method, enters):
+        try:
+            data = diagnostic.to_bytes(outcome, reason, input_method, enters)
+            if not self._name_is_own():
+                raise OSError("diagnostic-name-changed")
+            offset = 0
+            while offset < len(data):
+                written = os.write(self.fd, data[offset:])
+                if written <= 0:
+                    raise OSError("diagnostic-write-failed")
+                offset += written
+            if not self._name_is_own():
+                raise OSError("diagnostic-name-changed")
+            os.close(self.fd)
+            os.close(self.directory_fd)
+            self.closed = True
+            return True
+        except Exception:
+            # Transport has already decided its result. A late diagnostic
+            # failure, including an interruption here, cannot revise it.
+            self.abort()
+            return False
+
+
+# Measured agy palette. The transcript uses bold blue, the live prompt bright
+# blue, and queue rows gray. An unrecognized rendering stays unconfirmed.
+AGY_PROMPT = re.compile(r"\x1b\[94m>\x1b\[39m(?: ([^\x1b]*))?")
+AGY_USER = re.compile(r"\x1b\[1m\x1b\[34m> ([^\x1b]+)(\x1b\[0m)?")
+AGY_CONT = re.compile(r"\x1b\[1m\x1b\[34m  ([^\x1b]*)(\x1b\[0m)?")
+AGY_CARRIED_CONT = re.compile(r"  ([^\x1b]*)(\x1b\[0m)?")
+AGY_QUEUE = re.compile(r"\x1b\[90m▸ ([^\x1b]+) \(alt\+m to send immediately\)\x1b\[39m")
+AGY_FOOTER = re.compile(r"(?:Gemini|Claude|GPT) [\w .()/-]+ · (?:low|medium|high|xhigh|max)")
+
+
+def agy_composer(frame, expected_footer=None):
+    raw = frame.raw.splitlines()
+    plain = styles.strip_ansi(frame.raw).splitlines()
+    footer = next((i for i in range(len(plain)-1, -1, -1) if plain[i].strip()), -1)
+    rule = "─" * frame.width
+    if (frame.width < 16 or not 0 < frame.y < footer - 1 or plain[footer-1] != rule
+            or not raw[footer-1].startswith("\x1b[90m")):
+        return Input("unknown")
+    # The model span is dim in every qualified idle/busy/queued frame.
+    hint, sep, model = raw[footer].rpartition("\x1b[2m")
+    model = styles.strip_ansi(model).strip()
+    hint = styles.strip_ansi(hint).strip()
+    if (not sep or not AGY_FOOTER.fullmatch(model) or expected_footer and model != expected_footer
+            or hint not in {"", "? for shortcuts", "esc to cancel", "Press up to edit queued messages"}):
+        return Input("unknown")
+    top = next((i for i in range(frame.y-1, -1, -1) if plain[i] == rule), -1)
+    if top < 0 or not raw[top].startswith("\x1b[90m"):
+        return Input("unknown")
+    start, end = top + 1, footer - 1
+    first = AGY_PROMPT.fullmatch(raw[start])
+    if first is None or any(row and not row.startswith("  ") for row in raw[start+1:end]):
+        return Input("unknown")
+    text = "\n".join([first[1] or ""] + [row[2:] for row in raw[start+1:end]])
+    if not text and not hint:
+        return Input("unknown")
+    return Input("text" if text else "empty", text, start, end, (frame.x, frame.y-start), "agy", model, hint)
+
+
+def agy_records(frame, inp, *, visible_only=False):
+    records = Counter()
+    if inp.harness != "agy":
+        return records
+    visible = frame.raw.splitlines()
+    rows = visible if visible_only else (frame.history or frame.raw).splitlines()
+    top = len(rows) - len(visible) + inp.start - 1
+    # Read only transcript blocks before the live box. A pasted draft uses a
+    # different glyph style and never creates a receipt by itself.
+    transcript_rule = "─" * min(frame.width, 60)
+    for i in range(1, top):
+        user = AGY_USER.fullmatch(rows[i])
+        if user is None or styles.strip_ansi(rows[i-1]) != transcript_rule:
+            continue
+        parts = [user[1]]
+        style_open = user[2] is None
+        j = i + 1
+        while j < top:
+            continuation = AGY_CONT.fullmatch(rows[j])
+            if continuation is None and style_open:
+                continuation = AGY_CARRIED_CONT.fullmatch(rows[j])
+            if continuation is None:
+                break
+            parts.append(continuation[1])
+            style_open = continuation[2] is None
+            j += 1
+        # tmux can close bold blue on any row or carry it across the blank
+        # separator to the next reset. Require a complete user block.
+        if not style_open or (j+1 < top and rows[j] == "" and rows[j+1].startswith("\x1b[0m")):
+            records[("submitted", "\n".join(parts))] += 1
+    if inp.agy_hint == "Press up to edit queued messages":
+        for row in reversed(rows[:top]):
+            queued = AGY_QUEUE.fullmatch(row)
+            if not queued:
+                break
+            records[("queued", queued[1])] += 1
+    return records
+
+
 def composer(frame, expected_codex_text=None, expected_codex_footer=None):
+    if frame.command == "agy":
+        return agy_composer(frame)
     lines = styles.strip_ansi(frame.raw).splitlines()
     raw = frame.raw.splitlines()
     # Keep the pre-existing dialog guard on Codex and unknown layouts. A
@@ -154,12 +593,41 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
     return Input("unknown")
 
 
-def records(frame, inp, strict_claude_submitted=False, archived_codex_status=None):
+def compact_prompt_row(frame, inp):
+    # The shared parser trims whitespace. Keep the prompt row untrimmed and
+    # require exactly one empty separator between that row and its footer.
+    if inp.end != inp.start + 2:
+        return None
+    rows = styles.strip_ansi(frame.raw).splitlines()
+    return rows[inp.start] if not rows[inp.start + 1] else None
+
+
+def compact_input_is_empty(frame, inp):
+    if inp.kind != "empty" or inp.cursor != (2, 0):
+        return False
+    row = compact_prompt_row(frame, inp)
+    return row is not None and not PROMPT.match(row).group(2).isspace()
+
+
+def empty_composer(frame, inp):
+    if inp.harness == "agy":
+        return inp.kind == "empty" and inp.cursor == (2, 0) and inp.end == inp.start + 1
+    if inp.harness == "codex":
+        return compact_input_is_empty(frame, inp)
+    if inp.harness != "claude" or inp.kind != "empty" or inp.cursor != (2, 0):
+        return False
+    return (inp.end == inp.start + 1
+            and not PROMPT.match(styles.strip_ansi(frame.raw).splitlines()[inp.start]).group(2))
+
+
+def records(frame, inp, archived_codex_status=None):
     """Candidate receipts outside the live composer, with semantic row markers.
 
     A new occurrence is required relative to the pre-paste history. Assistant
     prose containing the text without a user/queue marker is not a receipt.
     """
+    if frame.command == "agy":
+        return agy_records(frame, inp)
     visible = frame.raw.splitlines()
     # History includes the visible screen. Cut off the live input using the
     # captured visible suffix instead of treating its prompt as submitted text.
@@ -188,10 +656,6 @@ def records(frame, inp, strict_claude_submitted=False, archived_codex_status=Non
                 queued = False
             continue
         kind = "queued" if queue_match else "submitted"
-        # Co-submit receipts use the measured flush-left Claude prompt. Do not
-        # let an indented quote or tool transcript masquerade as a user turn.
-        if strict_claude_submitted and kind == "submitted" and not line.startswith("❯"):
-            continue
         text = queue_match.group(1) if queue_match else match.group(2)
         end = index + 1
         while end < len(lines) and lines[end].startswith("  ") and lines[end].strip():
@@ -218,70 +682,6 @@ def records(frame, inp, strict_claude_submitted=False, archived_codex_status=Non
             continue
         result[(kind, normalized(text))] += 1
     return result
-
-
-def claude_combined_receipts(frame, inp, draft, payload):
-    """Count measured Claude user blocks with the co-submit blank separator.
-
-    Claude 2.1.283 can render an appended stable draft as a prompt row, one
-    blank separator, then two-space-indented payload rows. Keep this parser
-    specific to the known co-submit body; ordinary receipt parsing remains
-    unchanged. The existing receipt normalization is intentionally reused for
-    terminal wrapping and indentation.
-    """
-    if inp.harness != "claude" or inp.kind in {"unknown", "modal"}:
-        return 0
-    visible = frame.raw.splitlines()
-    history = frame.history.splitlines() if frame.history else visible
-    prefix_len = max(0, len(history) - len(visible))
-    rows = history[:prefix_len + inp.start]
-    lines = [styles.strip_ansi(row) for row in rows]
-    expected_form = normalized(draft + "\n" + payload)
-    draft_form = normalized(draft)
-    count = 0
-    rule = lambda row: bool(row.strip()) and set(row.strip()) == {"─"}
-
-    for index, line in enumerate(lines):
-        # The measured submitted Claude prompt is flush-left. An indented glyph
-        # can occur inside assistant/tool prose and is not a native user row.
-        if not line.startswith("❯"):
-            continue
-        prompt = PROMPT.match(line)
-        if not prompt or prompt.group(1) != "❯":
-            continue
-        previous = next((row for row in reversed(lines[:index]) if row.strip()), "")
-        if rule(previous):
-            continue
-
-        draft_rows = [prompt.group(2)]
-        end = index + 1
-        while normalized("\n".join(draft_rows)) != draft_form:
-            if end >= len(lines) or not lines[end].startswith("  ") or not lines[end].strip():
-                break
-            draft_rows.append(lines[end][2:])
-            end += 1
-        if normalized("\n".join(draft_rows)) != draft_form:
-            continue
-        # Exactly one measured blank row separates the visible stale draft
-        # from the appended payload. Other blank/cropped layouts stay unknown.
-        if end >= len(lines) or lines[end].strip():
-            continue
-        end += 1
-        payload_rows = []
-        while end < len(lines) and lines[end].startswith("  ") and lines[end].strip():
-            payload_rows.append(lines[end][2:])
-            end += 1
-        if not payload_rows:
-            continue
-        body = "\n".join(draft_rows + payload_rows)
-        following = next((row for row in lines[end:] if row.strip()), "")
-        # Match records()' guards against a composer archived by a full-screen
-        # redraw; that box is not a submitted user row.
-        if FOOTER.match(following) or rule(following):
-            continue
-        if normalized(body) == expected_form:
-            count += 1
-    return count
 
 
 def paste_evidence(inp, payload):
@@ -341,34 +741,72 @@ class Tmux:
         if not re.fullmatch(r"\d+:%\d+", self.identity):
             raise DeliveryError("invalid-target")
         self.pane = self.identity.split(":")[1]
+        self.receiver = None
 
     def run(self, *args):
         return subprocess.run(self.base + list(args), check=True, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, timeout=5).stdout
 
+    def receiver_identity(self, *, allow_dead=False):
+        # list-panes and an exact row filter avoid display-message's fallback
+        # on missing targets. A respawn can retain the pane ID but changes PID.
+        fields = ("pid", "pane_id", "socket_path", "start_time", "pane_pid", "pane_tty", "pane_dead")
+        fmt = "\t".join("#{" + name + "}" for name in fields)
+        rows = self.run("list-panes", "-t", self.pane, "-F", fmt).splitlines()
+        for row in rows:
+            values = row.split("\t")
+            if len(values) != len(fields) or ":".join(values[:2]) != self.identity:
+                continue
+            receiver = dict(zip(fields, values))
+            dead = receiver.pop("pane_dead")
+            if ((dead == "0" or (allow_dead and dead == "1")) and Path(receiver["socket_path"]).is_absolute()
+                    and all(re.fullmatch(r"[1-9][0-9]*", receiver[k]) for k in ("start_time", "pane_pid"))
+                    and receiver["pane_tty"]):
+                return receiver
+        raise DeliveryError("receiver-changed")
+
+    def check_receiver(self, *, allow_dead=False):
+        if not allow_dead and getattr(self, "expected_foreground", None):
+            if self.run("display-message", "-p", "-t", self.pane, "#{pane_current_command}").strip() != self.expected_foreground:
+                raise DeliveryError("receiver-changed")
+        if (getattr(self, "receiver", None) is not None
+                and self.receiver_identity(allow_dead=allow_dead) != self.receiver):
+            raise DeliveryError("receiver-changed")
+
     def frame(self):
         # Recheck coordinates around capture; discard frames that scroll/resize
         # while being sampled. No application internals are involved.
-        fmt = "#{cursor_x}:#{cursor_y}:#{pane_width}:#{pane_height}:#{pane_in_mode}"
+        fmt = "#{cursor_x}:#{cursor_y}:#{pane_width}:#{pane_height}:#{pane_in_mode}:#{pane_current_command}"
         before = self.run("display-message", "-p", "-t", self.pane, fmt).strip()
         history = self.run("capture-pane", "-e", "-p", "-t", self.pane, "-S", "-2000")
         after = self.run("display-message", "-p", "-t", self.pane, fmt).strip()
-        values = before.split(":")
-        if before != after or len(values) != 5 or values[-1] != "0":
+        # A retained dead pane can show the original process's final exit
+        # notice. Only capture is allowed after death, never key delivery.
+        self.check_receiver(allow_dead=True)
+        values = before.split(":", 5)
+        if before != after or len(values) != 6 or values[4] != "0":
             return Frame("", -1, -1)
         raw = "\n".join(history.splitlines()[-int(values[3]):]) + "\n"
-        return Frame(raw, int(values[0]), int(values[1]), history)
+        try:
+            width = int(values[2])
+        except ValueError:
+            width = 0  # Width was not required by the transport before diagnostics.
+        return Frame(raw, int(values[0]), int(values[1]), history,
+                     width, int(values[3]), values[5])
 
     def keys(self, *keys):
+        self.check_receiver()
         self.run("send-keys", "-t", self.pane, *keys)
 
     def type_command(self, text):
+        self.check_receiver()
         self.run("send-keys", "-t", self.pane, "-l", "--", text)
 
     def paste(self, path):
         name = "tmux-message-" + uuid.uuid4().hex
         self.run("load-buffer", "-b", name, str(path))
         try:
+            self.check_receiver()
             self.run("paste-buffer", "-p", "-r", "-d", "-t", self.pane, "-b", name)
         finally:
             try:
@@ -377,11 +815,12 @@ class Tmux:
                 pass
 
 
-def read_response_rows(pane, socket):
-    """Read visible response rows above recognized input, never send keys.
+def read_response_frame(pane, socket):
+    """Read a visible frame with recognized input, without sending keys.
 
-    This is the supported Python observation API. Unknown, modal, or moving
-    frames return None; target/read failures are sanitized DeliveryError.
+    Return (response rows, Claude prompt row or None, raw styled visible frame).
+    The rows and prompt are ANSI-stripped. Unknown, modal, or moving frames
+    return None; target/read failures are sanitized DeliveryError.
     """
     if (not isinstance(pane, str) or not re.fullmatch(r"%\d+", pane)
             or not isinstance(socket, str) or not Path(socket).is_absolute()):
@@ -391,9 +830,17 @@ def read_response_rows(pane, socket):
         inp = composer(frame)
         if inp.kind in {"unknown", "modal"}:
             return None
-        return styles.strip_ansi(frame.raw).splitlines()[:inp.start]
+        plain = styles.strip_ansi(frame.raw).splitlines()
+        prompt = plain[inp.start] if inp.harness == "claude" else None
+        return plain[:inp.start], prompt, frame.raw
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError, LookupError) as error:
         raise DeliveryError("observation-read-failed") from error
+
+
+def read_response_rows(pane, socket):
+    """Read visible response rows above recognized input, never send keys."""
+    frame = read_response_frame(pane, socket)
+    return frame[0] if frame is not None else None
 
 
 @contextmanager
@@ -422,20 +869,209 @@ def pane_lock(identity, timeout):
         os.close(fd)
 
 
+ATTEMPT_ID = re.compile(r"[0-9a-f]{64}-[0-9a-f]{32}")
+DISPOSITIONS = ("receipt-confirmed", "acknowledged", "draft-removed", "receiver-replaced")
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def write_private(path, content):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as file:
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def private_pending(payload):
+    directory = Path(tempfile.mkdtemp(prefix="tmux-message-"))
+    path = directory / "message"
+    try:
+        write_private(path, payload.encode("utf-8"))
+    except OSError:
+        path.unlink(missing_ok=True)
+        directory.rmdir()
+        raise
+    return path
+
+
+class PasteJournal:
+    """Owner-only attempts published before paste, with metadata-only resolution."""
+
+    def __init__(self):
+        state = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state"
+        self.root = Path(state) / "tmux-message"
+        if not self.root.is_absolute():
+            raise DeliveryError("attempt-state-unavailable")
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = self.root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise DeliveryError("attempt-state-unavailable")
+
+    @staticmethod
+    def receiver_key(tmux):
+        return hashlib.sha256(json.dumps(tmux.receiver, sort_keys=True).encode()).hexdigest()
+
+    def unresolved(self, prefix=""):
+        attempts = []
+        for path in self.root.iterdir():
+            name = path.name.removeprefix(".")
+            if not name.startswith(prefix) or not ATTEMPT_ID.fullmatch(name) or path.is_symlink():
+                continue
+            if path.name.startswith("."):
+                # A stopped sender may have published completion but not
+                # removed the private bytes yet. No pane state is involved.
+                try:
+                    self.cleanup_completed(path)
+                except OSError:
+                    pass
+            elif (path / "attempt.json").exists():
+                try:
+                    resolution = self.read_record(path, "resolution")
+                except (FileNotFoundError, ValueError):
+                    attempts.append(path)
+                else:
+                    disposition = resolution.get("disposition") if isinstance(resolution, dict) else None
+                    if disposition in (*DISPOSITIONS, "transport-finished"):
+                        try:
+                            self.purge_resolved_payload(path)
+                        except OSError:
+                            pass  # Retain the disposition and retry cleanup on a later listing.
+                    elif disposition != "enter-confirmed":
+                        attempts.append(path)
+        return sorted(attempts)
+
+    def prepare(self, tmux, payload):
+        path = self.root / (self.receiver_key(tmux) + "-" + uuid.uuid4().hex)
+        path.mkdir(mode=0o700)
+        record = {"version": 1, "id": path.name, "created_ns": time.time_ns(),
+                  "receiver": tmux.receiver, "lock_identity": tmux.identity,
+                  "sender": {"uid": os.getuid(), "pid": os.getpid(), "parent_pid": os.getppid(),
+                             "tmux": os.environ.get("TMUX"), "pane": os.environ.get("TMUX_PANE")},
+                  "pending_file": str(path / "message")}
+        try:
+            self.write_record(path, "attempt", record)
+            write_private(path / "message", payload.encode("utf-8"))
+            sync_directory(path)
+            sync_directory(self.root)
+            sync_directory(self.root.parent)
+        except (DeliveryError, OSError):
+            # No pane input has occurred. Reclaim the files from this attempt
+            # if the filesystem is still writable.
+            try:
+                self.cleanup_completed(path)
+            except OSError:
+                pass
+            raise
+        return path
+
+    @staticmethod
+    def write_record(path, name, record):
+        # Readers never see a partial JSON record. Serialize writes with the
+        # same pane lock used for delivery, including offline resolution.
+        temporary = path / (".record-" + uuid.uuid4().hex)
+        try:
+            write_private(temporary, (json.dumps(record) + "\n").encode())
+            temporary.rename(path / (name + ".json"))
+            sync_directory(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def read_record(path, name):
+        return json.loads((path / (name + ".json")).read_text(encoding="utf-8"))
+
+    def report(self, path):
+        record = self.read_record(path, "attempt")
+        try:
+            record["outcome"] = self.read_record(path, "outcome")
+        except FileNotFoundError:
+            # A signal or crash can prevent a controlled outcome. The
+            # write-ahead record establishes no Enter count or receiver state.
+            record["outcome"] = None
+        return record
+
+    def discard(self, path):
+        # Hide a conclusively finished attempt before deleting its payload.
+        # A concurrent listing may have seen the old name and skip its removal.
+        finished = path.with_name("." + path.name)
+        try:
+            path.rename(finished)
+        except OSError:
+            # Keep a terminal disposition if this volume permits updating
+            # the record but not renaming the entire attempt directory.
+            self.mark_finished(path, "transport-finished")
+            self.purge_resolved_payload(path)
+            return
+        sync_directory(self.root)
+        self.cleanup_completed(finished)
+
+    def mark_finished(self, path, disposition):
+        self.write_record(path, "resolution", {"disposition": disposition, "resolved_ns": time.time_ns()})
+
+    @staticmethod
+    def purge_resolved_payload(path):
+        payload = path / "message"
+        if payload.exists():
+            # A listing can see the atomic resolution rename before the
+            # resolving process fsyncs it. Flush it before erasing the bytes.
+            sync_directory(path)
+            payload.unlink(missing_ok=True)
+            sync_directory(path)
+
+    @staticmethod
+    def cleanup_completed(finished):
+        (finished / "message").unlink(missing_ok=True)
+        (finished / "attempt.json").unlink(missing_ok=True)
+        try:
+            finished.rmdir()
+        except FileNotFoundError:
+            return  # Another reader completed the same cleanup.
+        sync_directory(finished.parent)
+
+    def resolve(self, attempt_id, disposition):
+        path = self.root / attempt_id
+        record = self.read_record(path, "attempt")
+        with pane_lock(record["lock_identity"], 10):
+            if not (path / "attempt.json").exists():
+                raise DeliveryError("attempt-not-unresolved")
+            try:
+                resolution = self.read_record(path, "resolution")
+            except FileNotFoundError:
+                self.write_record(path, "resolution", {"disposition": disposition,
+                                                       "resolved_ns": time.time_ns(), "pid": os.getpid()})
+            else:
+                if resolution["disposition"] != disposition:
+                    raise DeliveryError("attempt-already-resolved")
+            self.purge_resolved_payload(path)
+
+
 class Sender:
-    def __init__(self, tmux, options, payload, path, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, tmux, options, payload, path, clock=time.monotonic, sleep=time.sleep,
+                 diagnostic=None, journal=None):
         self.tmux, self.o, self.payload, self.path = tmux, options, payload, path
         self.clock, self.sleep = clock, sleep
+        self.diagnostic = diagnostic
+        self.diagnostic_phase = "readiness"
         self.pasted = False
         self.enters = 0
+        self.enter_confirmed = False
         self.typed = getattr(options, "typed_command", False)
-        self.expected = payload
-        self.stale_draft_length = 0
-        self.original_draft = ""
-        self.draft_harness = ""
-        self.clear_attempted = False
-        self.cleared_command_draft_length = 0
+        self.verify_compact = getattr(options, "verify_compact", False)
+        self.journal = journal
+        self.attempt = None
+        self.blocking_attempt = None
         self.codex_fallback_footer = None
+        self.agy = getattr(options, "expect_agy", False)
+        self.agy_text = payload.removesuffix("\n")
+        self.agy_footer = getattr(options, "agy_footer", None)
+        self.agy_geometry = None
         if self.typed and getattr(options, "literal_exit", False):
             raise DeliveryError("conflicting-input-modes")
         if self.typed and (len(payload.encode("utf-8")) > 200 or payload != payload.rstrip() or payload.endswith(";")):
@@ -444,49 +1080,30 @@ class Sender:
             raise DeliveryError("unsupported-typed-command")
 
     def input_evidence(self, inp):
+        if self.agy:
+            return inp.harness == "agy" and inp.kind == "text" and inp.text == self.agy_text and self.at_end(inp)
         if self.typed:
             return inp.kind == "text" and inp.text == self.payload
-        if self.stale_draft_length:
-            if inp.kind != "text":
-                return False
-            # Claude 2.1.283 replaces a long bracketed paste with this exact
-            # visible shape. The known draft prefix, one current paste marker,
-            # its appended-line count, harness and end cursor are consistent
-            # with the one append operation above; the hidden bytes stay opaque.
-            # The optional expansion hint is transient and ignored.
-            if self.draft_harness == "claude":
-                return styles.claude_combined_input_evidence(
-                    inp.kind, inp.text, inp.harness, self.original_draft,
-                    self.payload, self.at_end(inp))
-            if inp.text == self.expected:
-                # Preserve Codex's previously accepted exact-text behavior.
-                return True
-            # Codex compresses the appended newline+payload inline after the
-            # untouched draft. Readiness excluded all old paste markers.
-            if (inp.harness == self.draft_harness == "codex" and self.at_end(inp)
-                    and inp.text.startswith(self.original_draft)):
-                marker = re.fullmatch(r"\[Pasted Content ([0-9]+) chars\]", inp.text[len(self.original_draft):])
-                appended = "\n" + self.payload
-                counts = {str(len(appended)), str(len(appended.encode("utf-16-le")) // 2)}
-                return bool(marker and marker.group(1) in counts)
-            return False
         return paste_evidence(inp, self.payload)
 
     def sample(self):
         frame = self.tmux.frame()
-        return frame, composer(frame,
-                               self.expected if self.pasted and self.codex_fallback_footer else None,
-                               self.codex_fallback_footer)
+        inp = composer(frame,
+                       self.payload if self.pasted and self.codex_fallback_footer else None,
+                       self.codex_fallback_footer)
+        if self.agy:
+            if self.agy_geometry and frame.width and (frame.width, frame.height) != self.agy_geometry:
+                raise DeliveryError("pane-geometry-changed", 3 if self.pasted else 2)
+            inp = agy_composer(frame, self.agy_footer) if frame.command == "agy" else Input("unknown")
+        if self.diagnostic is not None:
+            self.diagnostic.observe(frame, inp, self.diagnostic_phase)
+        return frame, inp
 
     def at_end(self, inp):
         return inp.cursor == (2 + styles.cell_width(inp.text.rsplit("\n", 1)[-1]), inp.text.count("\n"))
 
-    def command_shape(self, frame, inp):
-        return styles.command_rows(frame.raw, "❯" if inp.harness == "claude" else "›", inp.start, inp.end)
-
     def ready(self):
         deadline = self.clock() + self.o.max_wait
-        self.readiness_deadline = deadline
         previous = None
         stable_since = self.clock()
         probed = False
@@ -497,7 +1114,8 @@ class Sender:
         while self.clock() < deadline:
             frame, inp = self.sample()
             now = self.clock()
-            fp = inp.fingerprint()
+            verified_empty = empty_composer(frame, inp)
+            fp = (*inp.fingerprint(), verified_empty)
             # Screen text cannot establish ownership of an attached image.
             # Visual wrapping may split the placeholder across composer rows.
             # Never append or submit alongside its visible placeholder.
@@ -505,7 +1123,7 @@ class Sender:
                 raise DeliveryError("image-placeholder")
             if now >= deadline:
                 break
-            if probe_empty_credit and inp.kind != "empty":
+            if probe_empty_credit and not verified_empty:
                 probe_empty_credit = False
             if inp.kind == "modal":
                 raise DeliveryError("modal")
@@ -518,6 +1136,11 @@ class Sender:
                     last_reason = "unstable-composer"
                 self.sleep(min(self.o.poll_interval, max(0, deadline - self.clock())))
                 continue
+            if self.verify_compact:
+                if inp.harness != "codex":
+                    raise DeliveryError("compact-requires-codex")
+                if not compact_input_is_empty(frame, inp):
+                    raise DeliveryError("existing-input")
             consecutive_known += 1
             if inp.kind in {"empty", "text", "suggestion"}:
                 seen_composer = True
@@ -543,15 +1166,9 @@ class Sender:
             settled = (now - stable_since >= getattr(self.o, "stable_window", self.o.stable_wait)
                        or (probe_empty_credit and inp.kind == "empty"))
             if twice and settled:
-                if inp.kind == "empty":
-                    return frame, inp
-                if (inp.kind == "text" and (not self.typed or styles.command_draft(inp.text))
-                        and not getattr(self.o, "literal_exit", False)
-                        and not re.search(r"\[Pasted (?:text|Content)", inp.text, re.I)
-                        and not styles.contains_payload(inp.text, self.payload)
-                        and (not styles.command_like(inp.text)
-                             or (styles.command_draft(inp.text) and self.command_shape(frame, inp)))
-                        and (self.at_end(inp) or ("\n" not in inp.text and inp.cursor == (2, 0)))):
+                if verified_empty:
+                    if self.diagnostic is not None:
+                        self.diagnostic.predicate("ready", True)
                     return frame, inp
                 # Retirement's literal exit permits only Claude's canonical
                 # idle suggestion at the input-start cursor, never draft text.
@@ -567,7 +1184,7 @@ class Sender:
                     probe_empty_credit = True
                     previous = None
                     stable_since = self.clock()
-                elif inp.kind in {"text", "suggestion"}:
+                else:
                     last_reason = "existing-input"
                     if not self.o.backoff:
                         raise DeliveryError(last_reason)
@@ -577,162 +1194,262 @@ class Sender:
     def deliver(self):
         result = self._deliver()
         result["input_method"] = "typed" if self.typed or getattr(self.o, "literal_exit", False) else "paste"
-        if self.stale_draft_length:
-            result["stale_draft_length"] = self.stale_draft_length
-        if self.clear_attempted:
-            result["clear_attempted"] = True
-        if self.cleared_command_draft_length:
-            result["cleared_command_draft_length"] = self.cleared_command_draft_length
         return result
 
+    def type_payload(self):
+        self.pasted = True  # A failed input command can still change the composer.
+        self.diagnostic_phase = "post_paste"
+        if self.diagnostic is not None:
+            self.diagnostic.event("paste")
+        self.tmux.type_command(self.payload)
+
+    def owns_compact(self, frame, inp):
+        return (inp.harness == "codex" and self.input_evidence(inp) and self.at_end(inp)
+                and compact_prompt_row(frame, inp) == f"› {self.payload}")
+
+    def deliver_compact(self):
+        self.type_payload()
+        start = self.clock()
+        deadline = start + self.o.render_wait + self.o.submit_delay
+        owned_since = None
+        while self.clock() < deadline:
+            frame, inp = self.sample()
+            now = self.clock()
+            if now >= deadline:
+                break
+            owned = self.owns_compact(frame, inp)
+            if self.diagnostic is not None:
+                self.diagnostic.predicate("input_evidence", owned)
+            if owned:
+                if owned_since is None:
+                    owned_since = now
+                if now >= start + self.o.submit_delay and now - owned_since >= self.o.poll_interval:
+                    before, live = self.sample()
+                    owns_live = self.owns_compact(before, live)
+                    if self.diagnostic is not None:
+                        self.diagnostic.predicate("pre_enter_ownership", owns_live)
+                    if not owns_live or self.clock() >= deadline:
+                        raise DeliveryError("input-changed-before-enter", 3)
+                    return self.submit_compact(before, live)
+            elif inp.kind == "modal":
+                raise DeliveryError("modal-after-paste", 3)
+            elif (owned_since is not None or inp.kind in {"text", "suggestion"}
+                  or (inp.harness and inp.harness != "codex")):
+                raise DeliveryError("input-changed-after-paste", 3)
+            elif now >= start + self.o.render_wait:
+                break
+            self.sleep(min(self.o.poll_interval, max(0, deadline - self.clock())))
+        raise DeliveryError("paste-not-observed", 3)
+
+    def submit_compact(self, before, live):
+        if before.width <= 0:
+            raise DeliveryError("unsupported-layout", 3)
+        baseline, _ = compact_records(before, live)
+        self.enters = 1  # Count the attempt even if the tmux operation fails.
+        if self.diagnostic is not None:
+            self.diagnostic.event("enter")
+        self.tmux.keys("Enter")
+        deadline = self.clock() + self.o.receipt_wait
+
+        # Hold either observation through the window so a later contradictory
+        # notice cannot turn two possible outcomes into a definite answer.
+        observed = set()
+        while self.clock() < deadline:
+            frame, inp = self.sample()
+            now = self.clock()
+            if now >= deadline:
+                break
+            if frame.width > 0 and frame.width != before.width:
+                # Reflow can make a wrapped baseline notice look like new text.
+                raise DeliveryError("pane-width-changed", 3)
+            if (frame.width <= 0 or inp.kind == "modal"
+                    or (inp.harness and inp.harness != "codex")):
+                raise DeliveryError("unsupported-layout", 3)
+            if inp.harness == "codex":
+                notices, visible_notices = compact_records(frame, inp)
+                # Clearing and repainting a screen can duplicate an old notice
+                # in scrollback. Only simultaneous visible copies can establish
+                # an excess over the baseline for text that is already known.
+                new_text = notices.keys() - baseline.keys()
+                extra_visible = (visible_notices - baseline).keys()
+                observed.update(outcome for outcome, _ in new_text | extra_visible)
+                if len(observed) > 1:
+                    raise DeliveryError("conflicting-command-evidence", 3)
+            self.sleep(min(self.o.poll_interval, deadline - now))
+        if "refused" in observed:
+            raise DeliveryError("compact-refused", 3)
+        if "completed" in observed:
+            if self.diagnostic is not None:
+                self.diagnostic.predicate("command_completion", True)
+            return {"status": "delivered", "receipt": "command", "enters": self.enters,
+                    "command_outcome": "completed"}
+        raise DeliveryError("receipt-timeout", 3)
+
     def _deliver(self):
-        before, inp = self.ready()
-        baseline = records(before, inp)
+        if self.journal is not None:
+            blocked = self.journal.unresolved(self.journal.receiver_key(self.tmux) + "-")
+            if blocked:
+                self.blocking_attempt = blocked[0].name
+                raise DeliveryError("unresolved-paste")
+        initial, inp = self.ready()
+        if inp.harness == "agy":
+            self.agy = True
+            self.agy_footer = inp.agy_model
+            self.agy_geometry = (initial.width, initial.height)
+            self.tmux.expected_foreground = "agy"
+            if (self.typed or self.payload.lstrip().startswith(("/", "!"))
+                    or any(c != "\n" and not c.isprintable() for c in self.agy_text)
+                    or any(not line for line in self.agy_text.split("\n"))
+                    or self.agy_text.split("\n", 1)[0].startswith(" ")
+                    or any(styles.cell_width(line) >= initial.width - 2 for line in self.payload.splitlines())
+                    or any(line.rstrip() != line for line in self.payload.splitlines())):
+                raise DeliveryError("unsupported-agy-task")
+        if self.journal is not None and not (self.typed or getattr(self.o, "literal_exit", False)):
+            try:
+                self.attempt = self.journal.prepare(self.tmux, self.payload)
+            except OSError as error:
+                raise DeliveryError("attempt-state-unavailable") from error
         # One final sample catches input beginning just after the stable period.
         before, check = self.sample()
-        if check.fingerprint() != inp.fingerprint():
+        if (check.fingerprint() != inp.fingerprint()
+                or (check.kind == "empty" and not empty_composer(before, check))):
             raise DeliveryError("input-changed-before-paste")
+        if self.agy and "\n" in self.agy_text and check.agy_hint != "? for shortcuts":
+            raise DeliveryError("unsupported-agy-multiline-queue")
         if check.harness == "codex":
             rows = styles.strip_ansi(before.raw).splitlines()
             if check.end < len(rows) and not FOOTER.match(rows[check.end]):
                 self.codex_fallback_footer = rows[check.end]
-        if check.kind == "text" and styles.command_like(check.text) and not self.command_shape(before, check):
-            raise DeliveryError("input-changed-before-clear")
-        if check.kind == "text" and not self.at_end(check):
-            home = check
-            # Claude Code 2.1.314 in a scratch tmux pane honored Ctrl-E but
-            # ignored terminal End; Codex uses End. Verify the resulting
-            # cursor before appending. Multiline Claude drafts may defer.
-            self.tmux.keys("C-e" if check.harness == "claude" else "End")
-            while True:
-                before, check = self.sample()
-                remaining = self.readiness_deadline - self.clock()
-                if remaining <= 0:
-                    raise DeliveryError("cursor-navigation-unverified")
-                if check.kind == "text" and check.text == home.text and check.harness == home.harness:
-                    if self.at_end(check):
-                        break
-                    if check.cursor != (2, 0):
-                        raise DeliveryError("cursor-navigation-unverified")
-                elif check.kind != "unknown":
-                    raise DeliveryError("cursor-navigation-unverified")
-                # End can repaint through an unreadable frame or unchanged Home.
-                # Neither grants input authority; no more keys until exact end.
-                self.sleep(min(self.o.poll_interval, remaining))
-        if check.kind == "text" and styles.command_draft(check.text):
-            if not self.command_shape(before, check):
-                raise DeliveryError("input-changed-before-clear")
-            command = check
-            self.clear_attempted = True  # C-u may mutate even if tmux reports failure.
-            self.tmux.keys("C-u")
-            while True:
-                before, check = self.sample()
-                remaining = self.readiness_deadline - self.clock()
-                if remaining <= 0:
-                    raise DeliveryError("command-clear-unverified", 3)
-                if check.kind == "empty" and check.harness == command.harness and self.at_end(check):
-                    self.cleared_command_draft_length = len(command.text)
-                    break
-                if check.kind != "unknown" and check.fingerprint() != command.fingerprint():
-                    raise DeliveryError("command-clear-unverified", 3)
-                # Repaint may retain the command or be unreadable; never clear twice.
-                self.sleep(min(self.o.poll_interval, remaining))
-            before, check = self.sample()
-            if (self.clock() >= self.readiness_deadline or check.kind != "empty"
-                    or check.harness != command.harness or not self.at_end(check)):
-                raise DeliveryError("input-changed-after-clear", 3)
+        if self.verify_compact:
+            if not compact_input_is_empty(before, check):
+                raise DeliveryError("input-changed-before-paste")
+            return self.deliver_compact()
         literal = getattr(self.o, "literal_exit", False)
         if literal and (self.payload != "/exit" or check.harness != "claude"):
             raise DeliveryError("literal-exit-requires-claude-exit")
         resume_before = resume_records(before) if literal else Counter()
         compact_before = styles.strip_ansi(before.history or before.raw).count("• Context compacted")
-        if check.kind == "text":
-            self.stale_draft_length = len(check.text)
-            self.original_draft = check.text
-            self.draft_harness = check.harness
-            self.expected = check.text + "\n" + self.payload
-        claude_co_submit = bool(self.stale_draft_length and self.draft_harness == "claude")
-        baseline = records(before, check, strict_claude_submitted=claude_co_submit,
-                           archived_codex_status=self.codex_fallback_footer)
-        claude_receipt_baseline = (claude_combined_receipts(
-            before, check, self.original_draft, self.payload) if claude_co_submit else 0)
+        baseline = records(before, check, archived_codex_status=self.codex_fallback_footer)
+        if self.agy:
+            if baseline[("queued", self.agy_text)]:
+                raise DeliveryError("matching-agy-task-already-queued")
+            # A repeat needs its earlier submissions alongside the new row.
+            # Already archived copies make that comparison impossible.
+            submitted = ("submitted", self.agy_text)
+            if baseline[submitted] > agy_records(before, check, visible_only=True)[submitted]:
+                raise DeliveryError("agy-repeat-not-visible")
         if literal:
             self.pasted = True  # A failed input command can still change the composer.
+            self.diagnostic_phase = "post_paste"
+            if self.diagnostic is not None:
+                self.diagnostic.event("paste")
             self.tmux.keys("-l", self.payload)
         elif self.typed:
-            self.pasted = True
-            self.tmux.type_command(self.payload)
+            self.type_payload()
         else:
-            if self.stale_draft_length:
-                # Private ephemeral append bytes; retained pending stays outgoing-only.
-                with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix="append-") as append:
-                    append.write(("\n" + self.payload).encode("utf-8"))
-                    append.flush()
-                    self.pasted = True
-                    self.tmux.paste(Path(append.name))
-            else:
-                self.pasted = True
-                self.tmux.paste(self.path)
+            # Receipt observation may read a retained dead pane. Establish
+            # liveness separately before marking an outgoing input attempt.
+            self.tmux.check_receiver()
+            self.pasted = True
+            self.diagnostic_phase = "post_paste"
+            if self.diagnostic is not None:
+                self.diagnostic.event("paste")
+            self.tmux.paste(self.attempt / "message" if self.attempt is not None else self.path)
         start = self.clock()
         deadline = start + self.o.render_wait + self.o.submit_delay + self.o.receipt_wait
         owned = None
         evidence_since = None
         last_enter = None
         input_disappeared = False
-        max_enters = 1 if literal or claude_co_submit else 2
-        accepted_forms = {normalized(self.expected)}
+        max_enters = 1 if literal or self.agy else 2
+        accepted_forms = {self.agy_text if self.agy else normalized(self.payload)}
         while self.clock() < deadline:
             frame, current = self.sample()
             now = self.clock()
             if now >= deadline:
                 break
-            receipt = records(frame, current, strict_claude_submitted=claude_co_submit,
-                              archived_codex_status=self.codex_fallback_footer)
+            receipt = records(frame, current, archived_codex_status=self.codex_fallback_footer)
+            if self.diagnostic is not None:
+                self.diagnostic.predicate("receipt_new", False)
             if literal and self.enters == 1 and current.kind == "unknown":
                 resumed = resume_records(frame)
                 fresh = [session for session, count in resumed.items() if count > resume_before[session]]
                 if fresh:
+                    if self.diagnostic is not None:
+                        self.diagnostic.predicate("command_completion", True)
                     return {"status": "delivered", "receipt": "command", "command": "claude-exit",
                             "resume_session_id": fresh[0], "enters": 1, "transport": "literal"}
             if (self.payload == "/compact" and self.enters and current.kind == "empty"
                     and styles.strip_ansi(frame.history or frame.raw).count("• Context compacted") > compact_before):
+                if self.diagnostic is not None:
+                    self.diagnostic.predicate("command_completion", True)
                 return {"status": "delivered", "receipt": "command", "enters": self.enters}
             # A collapsed receipt is usable only if the same marker was seen
             # in this attempt's input. Existing marker history is in baseline.
+            # An existing queue item may move to submitted history. Require
+            # a net new occurrence across both roles at the original geometry.
+            if self.agy:
+                roles = ("queued", "submitted")
+                prior = sum(baseline[(role, self.agy_text)] for role in roles)
+                # A repaint can copy an old visible row into scrollback. Count
+                # only simultaneous visible receipts against the full baseline.
+                visible = agy_records(frame, current, visible_only=True)
+                present = sum(visible[(role, self.agy_text)] for role in roles)
             for kind in ("submitted", "queued"):
+                if self.agy and (not empty_composer(frame, current) or present <= prior
+                                 or visible[(kind, self.agy_text)] <= baseline[(kind, self.agy_text)]):
+                    continue
                 if not literal and self.enters and any(receipt[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
+                    if self.diagnostic is not None:
+                        self.diagnostic.predicate("receipt_new", True)
                     return {"status": "delivered", "receipt": kind, "enters": self.enters}
-            if (claude_co_submit and self.enters
-                    and claude_combined_receipts(frame, current, self.original_draft, self.payload)
-                    > claude_receipt_baseline):
-                return {"status": "delivered", "receipt": "submitted", "enters": self.enters}
             if current.kind == "modal":
                 raise DeliveryError("modal-after-paste", 3)
             if owned is not None and current.kind == "empty":
                 input_disappeared = True
             evidence = self.input_evidence(current)
+            if self.diagnostic is not None:
+                self.diagnostic.predicate("input_evidence", evidence)
             if evidence:
                 fp = current.fingerprint()
-                if owned is not None and fp != owned and (self.enters or claude_co_submit):
+                if owned is not None and fp != owned and self.enters:
                     raise DeliveryError("input-changed-after-paste", 3)
                 if owned != fp:
                     evidence_since = now
                 owned = fp
-                accepted_forms.add(normalized(current.text))
+                if not self.agy:
+                    accepted_forms.add(normalized(current.text))
                 due = start + self.o.submit_delay if last_enter is None else last_enter + self.o.retry_wait
                 if (now >= due and now - evidence_since >= self.o.poll_interval
                         and self.enters < max_enters and not input_disappeared):
                     # Refresh receipt AND input immediately before each Enter.
                     confirm, live = self.sample()
-                    fresh = records(confirm, live, strict_claude_submitted=claude_co_submit,
-                                    archived_codex_status=self.codex_fallback_footer)
+                    fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
+                    if self.agy:
+                        baseline |= fresh
+                        if fresh[("queued", self.agy_text)]:
+                            raise DeliveryError("matching-agy-task-already-queued", 3)
                     for kind in ("submitted", "queued"):
                         if not literal and self.enters and any(fresh[(kind, form)] > baseline[(kind, form)] for form in accepted_forms):
+                            if self.diagnostic is not None:
+                                self.diagnostic.predicate("receipt_new", True)
                             return {"status": "delivered", "receipt": kind, "enters": self.enters}
                     if live.fingerprint() != owned or not self.input_evidence(live):
+                        if self.diagnostic is not None:
+                            self.diagnostic.predicate("pre_enter_ownership", False)
                         raise DeliveryError("input-changed-before-enter", 3)
-                    self.tmux.keys("Enter")
-                    self.enters += 1
+                    if self.diagnostic is not None:
+                        self.diagnostic.predicate("pre_enter_ownership", True)
+                    self.enters += 1  # Count the attempted key even if tmux fails.
+                    try:
+                        self.tmux.keys("Enter")
+                    except DeliveryError as error:
+                        if error.reason == "receiver-changed":
+                            self.enters -= 1  # Target verification failed before dispatch.
+                        raise
+                    self.enter_confirmed = True
+                    if self.diagnostic is not None:
+                        self.diagnostic.event("enter")
                     last_enter = self.clock()
             elif current.kind in {"text", "suggestion"} and (owned is not None or now - start >= self.o.render_wait):
                 raise DeliveryError("mixed-input-after-paste", 3)
@@ -747,8 +1464,14 @@ class Sender:
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target")
+    p.add_argument("--expect-agy", action="store_true", help="require an agy composer")
+    p.add_argument("--agy-footer", help="require the selected agy model and effort in the native footer")
     p.add_argument("--prompt-file", "-f", type=Path)
+    p.add_argument("--diagnostic-file", type=Path,
+                   help="write one owner-only structural record for this send attempt")
     p.add_argument("--typed-command", action="store_true", help="type one single-line slash command with literal keys; retain all composer/receipt guards")
+    p.add_argument("--verify-compact", action="store_true",
+                   help="verify the rendered outcome of a bare Codex /compact with --typed-command")
     p.add_argument("--stable-window", "--stable-wait", dest="stable_wait", type=float, default=None, help="composer settle window; default: submit-delay")
     for name, default in (("max-wait", 10), ("submit-delay", 8),
                           ("render-wait", 3), ("receipt-wait", 15), ("retry-wait", 3),
@@ -757,7 +1480,14 @@ def options(argv=None):
     p.add_argument("--literal-exit", action="store_true", help="type a bare Claude /exit literally, send at most one Enter, and verify a fresh resume notice")
     p.add_argument("--backoff", action="store_true", help="wait for stable input within --max-wait instead of exiting on typing")
     p.add_argument("message", nargs="?")
-    o = p.parse_intermixed_args(argv)
+    o, extra = p.parse_known_intermixed_args(argv)
+    if o.verify_compact and (extra or not o.typed_command or o.literal_exit
+                             or o.prompt_file is not None or o.message != "/compact"):
+        p.exit(1, json.dumps({"status": "error", "reason": "verify-compact-requires-typed-bare-argument"}) + "\n")
+    if o.agy_footer:
+        o.expect_agy = True
+    if extra:
+        p.error("unrecognized arguments: " + " ".join(extra))
     if o.stable_wait is None:
         o.stable_wait = o.submit_delay
     o.stable_window = o.stable_wait
@@ -766,14 +1496,87 @@ def options(argv=None):
         maximum = math.inf if name == "receipt_wait" else 600
         if not math.isfinite(value) or (not 0 < value <= maximum and not (name in {"submit_delay", "stable_wait"} and value == 0)):
             p.error(name.replace("_", "-") + " must be finite and positive (submit-delay and stable-window may be zero); options except receipt-wait are capped at 600 seconds")
-    if bool(o.prompt_file) == (o.message is not None):
+    if not o.verify_compact and bool(o.prompt_file) == (o.message is not None):
         p.error("provide exactly one message or --prompt-file")
     if not o.target or o.target.startswith("-"):
         p.error("invalid target")
     return o
 
 
+def journal_command(argv):
+    parser = argparse.ArgumentParser(description="Inspect or resolve a private paste attempt without pane input")
+    if argv[0] == "--resolve":
+        parser.add_argument("id")
+        parser.add_argument("--disposition", required=True, choices=DISPOSITIONS)
+    o = parser.parse_args(argv[1:])
+    if argv[0] == "--resolve" and not ATTEMPT_ID.fullmatch(o.id):
+        parser.error("invalid attempt ID")
+    try:
+        journal = PasteJournal()
+        if argv[0] == "--resolve":
+            journal.resolve(o.id, o.disposition)
+            print(json.dumps({"status": "resolved", "id": o.id, "disposition": o.disposition}))
+        else:
+            attempts = []
+            for path in journal.unresolved():
+                try:
+                    attempts.append(journal.report(path))
+                except FileNotFoundError:
+                    # A successful in-flight send can remove its own record.
+                    continue
+            print(json.dumps(attempts))
+    except (DeliveryError, OSError, ValueError, KeyError) as error:
+        reason = error.reason if isinstance(error, DeliveryError) else "attempt-state-unavailable"
+        print(json.dumps({"status": "error", "reason": reason}), file=sys.stderr)
+        return 2
+    return 0
+
+
+def deliver_locked(sender):
+    try:
+        result = sender.deliver()
+    except (DeliveryError, OSError, subprocess.SubprocessError) as error:
+        if sender.attempt is not None:
+            if not sender.pasted or (sender.enter_confirmed and not sender.agy):
+                # A known Enter restores the existing pending-file ambiguity
+                # path for other clients. Agy holds every unconfirmed submission.
+                try:
+                    if sender.enter_confirmed:
+                        sender.path = private_pending(sender.payload)
+                    sender.journal.discard(sender.attempt)
+                except OSError:
+                    if sender.enter_confirmed:
+                        try:
+                            sender.journal.mark_finished(sender.attempt, "enter-confirmed")
+                        except OSError:
+                            pass  # Keep the original outcome and any surviving evidence.
+                else:
+                    sender.attempt = None
+            else:
+                try:
+                    sender.journal.write_record(sender.attempt, "outcome", {
+                        "status": "ambiguous", "enters": sender.enters,
+                        "submit_not_attempted": sender.enters == 0,
+                        "enter_confirmed": sender.enter_confirmed,
+                        "reason": error.reason if isinstance(error, DeliveryError) else "tmux-operation-failed",
+                    })
+                except OSError:
+                    # Even without final metadata, the write-ahead record and
+                    # original payload remain discoverable and unresolved.
+                    pass
+        raise
+    if sender.attempt is not None:
+        try:
+            sender.journal.discard(sender.attempt)
+        except OSError:
+            # Cleanup cannot take away a verified application receipt.
+            result["attempt_cleanup"] = "failed"
+    return result
+
+
 def main():
+    if sys.argv[1:2] in (["--unresolved"], ["--resolve"]):
+        return journal_command(sys.argv[1:])
     o = options()
     try:
         payload = o.prompt_file.read_bytes().decode("utf-8") if o.prompt_file else o.message
@@ -784,10 +1587,22 @@ def main():
     except (OSError, UnicodeError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 1
-    pending = Path(tempfile.mkdtemp(prefix="tmux-message-"))
-    path = pending / "message"
-    path.write_bytes(payload.encode("utf-8"))
-    path.chmod(0o600)
+    diagnostic_file = None
+    if o.diagnostic_file is not None:
+        try:
+            diagnostic_file = DiagnosticFile.reserve(o.diagnostic_file)
+        except (OSError, ValueError):
+            print(json.dumps({"status": "error", "reason": "unsafe-diagnostic-path"}), file=sys.stderr)
+            return 1
+    path = None
+    try:
+        if o.typed_command or o.literal_exit:
+            path = private_pending(payload)
+    except OSError:
+        if diagnostic_file is not None:
+            diagnostic_file.abort()
+        print(json.dumps({"status": "error", "reason": "pending-file-failed"}), file=sys.stderr)
+        return 1
     sender = None
     def interrupted(signum, _frame):
         raise DeliveryError("signal-" + str(signum), 128 + signum)
@@ -795,34 +1610,66 @@ def main():
         signal.signal(sig, interrupted)
     try:
         tmux = Tmux(o.target)
-        sender = Sender(tmux, o, payload, path)
+        sender = Sender(tmux, o, payload, path,
+                        diagnostic=StructuralDiagnostic() if diagnostic_file is not None else None)
+        tmux.receiver = tmux.receiver_identity()
+        try:
+            sender.journal = PasteJournal()
+        except OSError as error:
+            raise DeliveryError("attempt-state-unavailable") from error
         with pane_lock(tmux.identity, o.max_wait):
-            result = sender.deliver()
+            result = deliver_locked(sender)
         result["pane"] = tmux.pane
+        if diagnostic_file is not None:
+            written = diagnostic_file.finish(sender.diagnostic, result["status"], "none",
+                                             result["input_method"], sender.enters)
+            result["diagnostic_status"] = "written" if written else "write-failed"
         print(json.dumps(result))
-        path.unlink()
-        pending.rmdir()
+        if path is not None:
+            path.unlink()
+            path.parent.rmdir()
         return 0
     except (DeliveryError, OSError, subprocess.SubprocessError) as error:
         pasted = sender is not None and sender.pasted
-        changed = pasted or (sender is not None and sender.clear_attempted)
-        code = error.code if isinstance(error, DeliveryError) else (3 if changed else 2)
-        if changed and code == 2:
+        code = error.code if isinstance(error, DeliveryError) else (3 if pasted else 2)
+        if pasted and code == 2:
             code = 3
         reason = error.reason if isinstance(error, DeliveryError) else "tmux-operation-failed"
-        result = {"status": "ambiguous" if changed else "deferred", "reason": reason,
-                  "pending_file": str(path), "needs_review": changed or reason in {"unsupported-layout", "unstable-composer", "modal"},
+        result = {"status": "ambiguous" if pasted else "deferred", "reason": reason,
+                  "needs_review": pasted or reason in {"unsupported-layout", "unstable-composer", "modal", "unresolved-paste"},
                   "paste_attempted": pasted and not sender.typed,
                   "input_attempted": pasted, "input_method": "typed" if o.typed_command or o.literal_exit else "paste",
                   "enters": sender.enters if sender else 0}
+        if o.verify_compact and pasted:
+            code = 3
+            refused = reason == "compact-refused"
+            result["command_outcome"] = "refused" if refused else "unknown"
+            if refused:
+                result.update(status="refused", needs_review=False)
         if sender:
-            if sender.clear_attempted:
-                result["clear_attempted"] = True
-            if sender.cleared_command_draft_length:
-                result["cleared_command_draft_length"] = sender.cleared_command_draft_length
-            if sender.stale_draft_length:
-                result["stale_draft_length"] = sender.stale_draft_length
             result["pane"] = sender.tmux.pane
+            if sender.blocking_attempt is not None:
+                result["blocking_attempt_id"] = sender.blocking_attempt
+            if pasted and not sender.typed and not o.literal_exit:
+                result["submit_not_attempted"] = sender.enters == 0
+            path = sender.path
+            if pasted and sender.attempt is not None:
+                if path is None:
+                    path = sender.attempt / "message"
+                if sender.agy or not sender.enter_confirmed:
+                    result["attempt_id"] = sender.attempt.name
+        try:
+            result["pending_file"] = str(path if path is not None else private_pending(payload))
+        except OSError:
+            result["pending_file"] = None
+            result["pending_retention"] = "failed"
+        if diagnostic_file is not None and not diagnostic_file.closed:
+            if sender is None:
+                diagnostic_file.abort()
+            else:
+                written = diagnostic_file.finish(sender.diagnostic, result["status"], reason,
+                                                 result["input_method"], sender.enters)
+                result["diagnostic_status"] = "written" if written else "write-failed"
         print(json.dumps(result), file=sys.stderr)
         return code
 

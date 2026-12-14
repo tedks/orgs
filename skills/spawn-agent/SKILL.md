@@ -35,7 +35,12 @@ waiting for their turn to finish.
 ~/.claude/skills/spawn-agent/scripts/agent-spawn.sh chaos:helper agy ./project
 ```
 
-Claude and Codex accept `--model MODEL` for an explicit model.
+All three launchers accept `--model MODEL`. For agy, choose a native ID from
+`agy models`. On a tasked launch the sender checks the advertised model and
+effort against the live footer before releasing the prompt. This selects the
+model for the main response. In agy 1.5.26, native chat-title generation also
+sent the prompt to Gemini Flash Lite. Interactive transport receipts cover
+message delivery. They do not measure total model usage or billing.
 Codex also accepts `--codex-bin EXECUTABLE`, or environment
 `SPAWN_CODEX_MODEL` / `SPAWN_CODEX_BIN`. Its startup update check is suppressed
 for that process only. Codex launches use `--no-alt-screen` to preserve tmux
@@ -44,6 +49,85 @@ sessions can accept a message yet hide its receipt; ambiguity never permits repl
 Claude `--trust` grants directory trust before launch;
 read [Claude trust](references/claude-trust.md) when using it or diagnosing a
 trust modal. Never answer a modal with a task's Enter.
+
+### Named lane dispatch
+
+Give each named operational lead, implementer or expressly requested audit
+lane a named, interactive tmux window of its own. Use `scripts/tmux-info.sh`
+to identify the project session. For ordinary dispatch, use its existing
+session name in `SESSION:WINDOW` and choose a new window name. Create a tmux
+session only when the request explicitly calls for a separate session or
+the project has no existing session.
+
+For example, with the `project` session already running, launch a new
+`api-impl` window with the assigned worktree, requested model and brief.
+
+```bash
+scripts/agent-spawn.sh project:api-impl codex ./api-impl --model MODEL \
+  --prompt-file /path/to/brief
+```
+
+Verify that the live pane is in the chosen session and new window on the
+selected socket. A different session or window is an identity mismatch.
+Match the live provider, selected model and worktree to the assignment.
+Track that identity evidence separately from the task's transport receipt.
+
+Choose the briefing path before sending the brief. Use identity-first for
+migrations, explicit identity-first requests, and cases where a combined
+call cannot establish the required live identity. For migrations, complete
+the [migration preflight](../retire-agent/SKILL.md#migration) before any
+outgoing handoff push or exit.
+
+**Combined.** For ordinary lanes, supply the brief in the launch as prompt
+text or with `--prompt-file` when you can establish both identity and
+delivery. Confirm the live identity for the returned pane and a fresh
+submitted or queued receipt before reporting successful dispatch. If
+identity is unverified or mismatched, report the assignment as unfulfilled
+and state the observed delivery outcome separately, even if the task has a
+receipt. Preserve the child and alert the accountable lead promptly to
+decide whether to steer or stop it.
+
+**Identity-first.**
+
+1. Resolve the selected server to an absolute socket path. On a running
+   server, run the tmux command selected by `scripts/tmux-info.sh` with
+   `display-message -p '#{socket_path}'`. Pin that socket with
+   `SPAWN_TMUX_SOCKET` for the launcher and sender and use
+   `tmux -S "$socket"` for direct inspection. If there is no server for an
+   authorized new session, select an explicit absolute socket path first.
+2. Choose a fresh window name. Check the intended session by exact name
+   with `tmux -S "$socket" list-windows -t "=$session" -F '#{window_name}'`
+   and verify the name is absent before launch. To create a session on a
+   running server, confirm its exact name is absent in the session inventory.
+   If the inventory cannot establish the precondition, report the blocker.
+   Launch without a brief or migration shard using
+   `SPAWN_TMUX_SOCKET="$socket" scripts/agent-spawn.sh "$session:$window" "$agent" "$worktree" --model "$model"`.
+3. The unbriefed launcher prints the window and directory. Resolve the pane
+   from tmux on the pinned socket. List the exact session's windows with
+   `list-windows -t "=$session" -F '#{window_id} #{window_name}'`. Require
+   exactly one match for the window name, then use
+   `list-panes -t "$window_id" -F '#{pane_id}'` with that `@WINDOW_ID`.
+   Require one pane and verify it is live and matches the requested
+   provider, model and worktree. If identity mismatches or remains
+   unverifiable, withhold the brief, report the blocker and alert the
+   accountable lead. Record the brief as withheld and preserve any child.
+4. Verify live identity before briefing. For a migration, complete the
+   [authority and shard checks and build the private brief](../retire-agent/SKILL.md#migration).
+   Send the exact brief file at `"$brief"` on the same socket with
+   `SPAWN_TMUX_SOCKET="$socket" scripts/tmux-message.sh send "$pane_id" --prompt-file "$brief"`
+   and verify a fresh receipt.
+
+If the requested launch is blocked, report the blocker. If a child exists
+and a brief attempt has no fresh receipt, report the child with delivery
+unconfirmed. Preserve and inspect any existing child in its window before
+further action. Keep the original attempt for inspection without replaying
+the task or launching a duplicate. Use the receipt from the actual brief.
+Keep the window available for independent inspection and steering.
+
+The same-provider council seat follows its native council route. The
+assigning lead or operator can explicitly authorize a bounded internal helper
+whose result attests only to its assigned task. Use the interactive route
+above for named lanes and package ownership.
 
 ## Send and read
 
@@ -66,63 +150,86 @@ acceptance, not completion of the task. Busy agent output can continue.
 
 Observe the composer twice, one `--stable-window` apart (default: the
 `--submit-delay`, normally eight seconds). Changing text or cursor returns
-`human-typing`; use `--backoff --max-wait 60` for bounded waiting. An unchanged
-draft is preserved: append a newline and the outgoing message, verify the
-combined input, then submit both. Results record only the co-submitted draft
-length, never its contents. A Claude composer containing `[Image #N]`, even
-when the marker wraps across rows, defers as `image-placeholder`; the image is
-opaque and must never be co-submitted. This check precedes command-draft
-handling. Exception to co-submission: a verified stable command-shaped draft
-is cleared without execution, then the outgoing message is sent only after
-empty input is verified. Its context may pre-empt the command. Results include
-`cleared_command_draft_length` after empty input is verified, and
-`clear_attempted` whenever clearing was attempted, never draft contents.
-Changing input, replay residue, modals and unsupported layouts still defer.
-Claude Code status footers such as usage limits, auto-update errors, and
-feedback-draft counts do not by themselves return `modal`. Delivery requires
-the measured Claude composer frame at the cursor. Known dialogs return `modal`,
-and unfamiliar Claude choice layouts defer as unknown input without paste or Enter.
-For ordinary co-submission, the public sender supports measured Codex and
-Claude append shapes: Codex's unchanged draft prefix plus one fresh Content
-marker whose count covers the appended newline and payload; Claude's exact
-draft prefix plus one fresh `[Pasted text #N +K lines]` marker whose K equals
-one plus the payload newline count. Claude's transient `paste again to expand`
-hint is ignored. Both require the same harness and verified end cursor. Claude
-stable-draft co-submissions send Enter at most once and require a new receipt.
-Other unsupported combined layouts remain closed.
-Claude prompt suggestions are disabled fleet-wide; an ambiguous suggestion
-frame retains the conservative probe. One pane lock serializes cooperating
-senders; it cannot lock out human typing.
+`human-typing`. Use `--backoff --max-wait 60` to wait for empty input.
+An unchanged draft, including a command-shaped draft or collapsed paste
+marker, defers as `existing-input`. The sender leaves draft bytes and
+cursor alone. A Claude `[Image #N]` placeholder defers as
+`image-placeholder`. Known dialogs return `modal`. An unfamiliar layout
+defers without paste or Enter. Claude's idle suggestion probe preserves
+actual text, and its measured literal-exit route keeps its existing checks.
+One pane lock serializes cooperating senders. Human typing can occur between
+observations.
 
-Use `--typed-command` for slash commands such as `/compact`, `/exit`, and
-`/status`: these are literal keys,
-with the same draft preservation and receipt checks. Claude may treat a pasted
-slash command as ordinary text. This option accepts one single-line slash command and optional arguments; it
-rejects control characters, newlines, leading whitespace, and ordinary prose.
-Typed commands require an empty composer: appending them to a draft would
-turn the command into ordinary message text. Ordinary stable drafts therefore defer
-for command delivery; eligible command drafts are cleared first.
+Use `--typed-command` for literal slash commands such as `/compact` and
+`/status`. The option accepts one single-line slash command with optional
+arguments and requires an empty composer. Retirement uses the documented
+`--literal-exit` option for Claude and `--typed-command` for Codex.
 
-Results are JSON: exit 0 is `status=delivered` with a `submitted`, `queued`, or
-`command` receipt. Exit 2 is deferred before paste; exit 3 is ambiguous after
-paste may have occurred. Failure reports include `reason`, `pending_file`,
-`pane` when resolved, and `needs_review`. The private file holds the actual
-outgoing message; it is never automatically replayed.
+Results are JSON. Exit 0 is `status=delivered` with a `submitted`,
+`queued`, or `command` receipt. Exit 2 is deferred before outgoing input.
+Exit 3 is ambiguous after outgoing input may have occurred. Failure reports
+include `reason`, `pending_file`, `pane` when resolved, and `needs_review`.
+`submit_not_attempted=true` records that the sender made zero Enter
+attempts after ordinary paste. Receiver state requires independent evidence.
+
+Run `tmux-message unresolved` to discover owner-only records of possible
+stranded pastes, including crashes with unknown Enter state. A live receiver
+with an unresolved attempt defers with `blocking_attempt_id`. A known
+positive-Enter timeout follows the existing ambiguous pending-file path and
+has no unresolved gate. After checking the matching attempt independently,
+run `tmux-message resolve ATTEMPT_ID --disposition DISPOSITION`. Resolution
+records the operator's finding and removes the stored payload without sending
+pane input. See [transport details](references/tmux-messaging.md) for
+dispositions and the record location. Pending files never authorize replay.
+
+For a future attempt explicitly selected for structural diagnosis, `send` accepts
+`--diagnostic-file ABSOLUTE_NEW_PATH`. It records bounded, redacted composer
+structure from that invocation's existing samples only. The parent directory
+must exist, be owned by the caller, have mode 0700, and contain no symlink in
+its path; the new file is mode 0600. The option is off by default and never
+changes paste, Enter, receipt, or recovery behavior. The artifact is private
+layout metadata, not an anonymous transcript; the caller owns its retention.
+Do not treat a diagnostic from a later send as evidence of an earlier ambiguous
+attempt. See [transport details](references/tmux-messaging.md) for fields and
+failure behavior.
 On a changed-footer Codex pane, a bold `›` row followed by a blank row and
 indented text may be an archived unsent composer. It is not a delivery receipt.
 `receipt-timeout` after an attempted paste means the message may have been
 submitted; inspect the pane and do not repaste the pending file.
+Claude can display a queued user row as a flush-left `❯` message followed by
+`ctrl+x ctrl+s to send now`, above a busy spinner and its live composer. A
+screen capture alone cannot establish that this row came from Claude rather
+than a transcript copy. The sender therefore leaves this shape ambiguous.
+The empty-composer hint `Press up to edit queued messages` and background-task
+rows alone do not prove receipt. This measured frame can return
+`mixed-input-after-paste` after one Enter. Inspect promptly: Claude may redraw
+with little scrollback. Mark `delivered` only with independent new receipt
+evidence, such as a later submitted `❯` row without the send-now hint or a
+recognized `Messages to be submitted` block. An agent response attributable
+to the exact message supports `acknowledged (transport ambiguous)`, and may
+show task completion, but does not verify the sender's transport result. If
+neither exists, leave delivery unconfirmed and preserve the pending payload.
+Do not send another message just to obtain proof or replay the payload.
+
+The scoped parser suite runs with
+`nix develop --command bazel test //skills/spawn-agent:tmux_message_test`.
 
 For `needs_review=true`, read the pane and inspect the reported stage. If a new
-receipt is visible, record acceptance. If this attempt's paste is still in the
+receipt is visible, record acceptance and resolve the attempt when it has an ID. If this attempt's paste is still in the
 input, the operator permits deliberate Enter-only recovery based on sufficient evidence
 including its collapsed paste marker. Preserve unrelated/mixed drafts and
 modals. Do not repaste an ambiguous attempt. Return to other useful work when
 human typing is the blocker; a model call is unnecessary for that case.
 
 `read` shows 200 history rows plus the visible pane. No agent implementation,
-transcript, native queue API, process registry or daemon is needed. Agy task
-submission remains unsupported; interactive launch is available.
+transcript, native queue API, process registry or daemon is needed. For agy, use plain text whose lines fit the pane, including short multiline
+tasks with nonempty lines in an idle pane. Busy and queued panes accept single-line tasks. A final file newline is allowed. Agy delivery requires a recognized
+native composer, the exact draft, one Enter, and a fresh styled submitted or
+queued row. Trust screens, onboarding, unrecognized themes, collapsed pastes
+and hidden receipts can require operator attention. An ambiguous attempt
+stays journaled and must not be replayed. If an identical task is still
+visibly queued, the sender defers before paste. Once submitted, a repeated
+task needs an additional receipt visible alongside the earlier copies at the same pane size. If an earlier matching submission is already off screen, the sender defers before paste.
 Read [transport details](references/tmux-messaging.md) for options, evidence
 limits and extending screen recognition. The old `claude-send.sh` entrypoint
 retains its legacy transport-only behavior; use `tmux-message` for confirmation.
