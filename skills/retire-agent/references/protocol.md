@@ -92,11 +92,13 @@ paste/Enter evidence, and the original process and native session binding.
 Two observations must agree on the visible final DONE marker, composer
 boundary, and the native reply UUID. The statusline snapshot identifies the
 session transcript. Its final main-conversation assistant message must have
-ended its turn with exactly the event marker. The parser recognizes
+ended its turn with exactly the event marker. Its native message ID ties
+separate blocks of that reply together. The parser recognizes
 same-session cost, owner, latch and route records, and checks that any
 last-prompt leaf names either the reply or a main-conversation prompt snapshot
 that directly follows it. An unsupported or incomplete tail leaves this route
-pending. The private event records the reply UUID and rechecks it at publication
+pending. The private event records the reply UUID after validating the original
+agent-authored shard and rechecks it at publication
 and before exit, including on a subsequent resume. The sender checks it again
 before typing and before Enter. The private remote recovery and process-end
 checks apply throughout.

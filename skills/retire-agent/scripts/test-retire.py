@@ -4194,8 +4194,8 @@ class Tests(unittest.TestCase):
         snapshot = {'schema_version': 1, 'session_id': FIXTURE_SESSION, 'transcript_path': str(transcript)}
         (config / 'session-state' / (FIXTURE_SESSION + '.status.json')).write_text(json.dumps(snapshot))
         reply = {'type': 'assistant', 'sessionId': FIXTURE_SESSION, 'isSidechain': False,
-                 'uuid': str(uuid.uuid4()), 'message': {'role': 'assistant', 'stop_reason': 'end_turn',
-                 'content': [{'type': 'text', 'text': 'RETIRE-DONE-' + state['id']}]}}
+                 'uuid': str(uuid.uuid4()), 'message': {'id': 'fixture-message', 'role': 'assistant',
+                 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'RETIRE-DONE-' + state['id']}]}}
         transcript.write_text(json.dumps(reply) + '\n')
         return path, transcript, reply
 
@@ -4204,16 +4204,18 @@ class Tests(unittest.TestCase):
         # Structural projection of a disposable Claude Code transcript. All
         # IDs and message content are generated fixture values.
         attachment_uuid = str(uuid.uuid4())
-        reply['message']['id'] = 'fixture-message'
-        thinking = dict(reply, uuid=str(uuid.uuid4()),
+        context = {'type': 'attachment', 'uuid': str(uuid.uuid4()), 'isSidechain': False}
+        thinking = dict(reply, uuid=str(uuid.uuid4()), parentUuid=context['uuid'],
                         message=dict(reply['message'], content=[{'type': 'thinking'}]))
+        reply['parentUuid'] = thinking['uuid']
         metadata = (
             {'type': 'attachment', 'uuid': attachment_uuid, 'parentUuid': reply['uuid'],
              'isSidechain': False, 'attachment': {'type': 'prompt_snapshot'}},
             {'type': 'last-prompt', 'leafUuid': attachment_uuid},
             {'type': 'session-owner'}, {'type': 'atis-latch'}, {'type': 'api-request-route'}, {'type': 'cost-state'},
         )
-        rows = [thinking, reply, *metadata]
+        rows = [context, {'type': 'last-prompt', 'leafUuid': context['uuid']},
+                {'type': 'api-request-blob'}, {'type': 'data-flow-records'}, thinking, reply, *metadata]
         transcript.write_text(''.join(json.dumps(dict(row, sessionId=FIXTURE_SESSION)) + '\n' for row in rows))
         result = self.invoke('--resume', str(path), '--attest-claude-footer')
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -4252,6 +4254,7 @@ class Tests(unittest.TestCase):
                        {'type': 'last-prompt', 'leafUuid': str(uuid.uuid4())},
                        {'isSidechain': True, 'uuid': str(uuid.uuid4())}, {'uuid': 'malformed'},
                        {'message': dict(reply['message'], stop_reason='tool_use')},
+                       {'message': {key: value for key, value in reply['message'].items() if key != 'id'}},
                        {'message': dict(reply['message'], content=[{'type': 'text', 'text': 'stay'}])}):
             with self.subTest(change=change):
                 transcript.write_text(json.dumps(reply) + '\n' + json.dumps(dict(reply, **change)) + '\n')
@@ -4264,14 +4267,32 @@ class Tests(unittest.TestCase):
 
     def test_attested_claude_footer_refuses_additional_visible_block(self):
         path, transcript, reply = self.unrecognized_claude_footer()
-        reply['message']['id'] = 'fixture-message'
         previous = dict(reply, uuid=str(uuid.uuid4()),
                         message=dict(reply['message'], content=[{'type': 'text', 'text': 'extra'}]))
-        transcript.write_text(json.dumps(previous) + '\n' + json.dumps(reply) + '\n')
+        for intervening in ([], [{'type': 'cost-state', 'sessionId': FIXTURE_SESSION}]):
+            with self.subTest(intervening=intervening):
+                transcript.write_text(''.join(json.dumps(row) + '\n' for row in [previous, *intervening, reply]))
+                result = self.invoke('--resume', str(path), '--attest-claude-footer')
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('Claude final message contains additional non-thinking blocks', result.stderr)
+                self.assertNotIn('exit', self.state()[1])
+
+    def test_attested_claude_footer_leaves_missing_shard_unattested(self):
+        path, _, _ = self.unrecognized_claude_footer()
+        shard = path.with_suffix('.shard')
+        original = shard.read_bytes()
+        shard.unlink()
         result = self.invoke('--resume', str(path), '--attest-claude-footer')
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('Claude final message contains additional non-thinking blocks', result.stderr)
-        self.assertNotIn('exit', self.state()[1])
+        self.assertIn('footer attestation requires the original agent-authored shard', result.stderr)
+        _, pending = self.state()
+        self.assertIsNone(pending['disposition'])
+        self.assertNotIn('attested_claude_reply', pending)
+        self.assertNotIn('handoff_receipt', pending)
+        self.assertNotIn('exit', pending)
+        shard.write_bytes(original)
+        recovered = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(recovered.returncode, 0, recovered.stderr)
 
     def test_attested_claude_footer_requires_transcript_under_pinned_projects(self):
         path, transcript, _ = self.unrecognized_claude_footer()

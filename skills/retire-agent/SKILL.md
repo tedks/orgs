@@ -212,13 +212,16 @@ the controller to supply the flag. Use it while the original event is still
 awaiting observation, before a completion or handoff has been recorded.
 The tool must independently
 see the same event marker on screen and in the bound Claude session's final
-reply. For example, an unfamiliar token-count row with that evidence can
+reply. The suffix and composer boundary must stay stable across both samples. For example, an unfamiliar token-count row with that evidence can
 proceed. A different process in the same pane, a changed reply, or an
 active draft means the sender has no authority to submit exit. The private
 transaction verifies the remote shard. The sender rechecks the bound reply
 before typing the exit command and again before submitting it.
-After ambiguous exit input, observe the original event for process end and
-the matching native notice. Preserve a sanitized fixture if a reusable
+If the original agent shard is missing, preserve the pending event and resume
+attestation only after recovering the original shard. If the bound final reply
+changes or a hold is issued, preserve the pending event and return the lane to
+its owner for an explicit disposition. After ambiguous exit input, observe
+the original event for process end and the matching native notice. Preserve a sanitized fixture if a reusable
 recognizer fix would benefit other lanes.
 
 ### Recover a pending exit on a retained pane

@@ -34,9 +34,8 @@ operation, log the deviation, and finish the work within your authority.
 Before any exit, establish who owns the live terminal and whose work a shutdown
 would interrupt. For a checkpointed agent, resuming the recorded native
 session recovers its conversation after an ordinary exit. An explicit pause
-or no-contact order still binds. Hold
-only the affected lane when evidence is missing, and name the observation
-that would let its owner proceed.
+or no-contact order still binds. When evidence is missing, hold only the
+affected lane and name the observation that would let its owner proceed.
 
 Convene a huddle **first** only at the reversibility gate:
 
