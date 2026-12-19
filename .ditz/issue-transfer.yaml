@@ -6,8 +6,8 @@ type: feature
 component: default
 release:
 reporter: Ted Smith <tedks@riseup.net>
-status: in_progress
-disposition:
+status: closed
+disposition: fixed
 creation_time: 2026-12-19T18:03:55-00:00
 references: []
 log_events:
@@ -19,3 +19,9 @@ log_events:
   who: Ted Smith
   what: started
   comment: ""
+- time: 2026-12-19T18:23:33-00:00
+  who: Ted Smith
+  what: 'closed: fixed'
+  comment: 'Spec #79 and CLI, skill and tests #80 merged. Ten cutover tests, portable
+    suite and synthetic cross-host same-ID restore passed. Fleet installer coordinated
+    separately.'
