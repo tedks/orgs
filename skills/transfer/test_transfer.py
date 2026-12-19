@@ -152,6 +152,17 @@ class Transfer(unittest.TestCase):
         self.call("--codex", self.a)
         self.assertFalse((self.target / "launches").exists())
 
+    def test_conflicting_claude_records(self):
+        message = dict(type="user", sessionId=self.b, cwd=str(self.cwd),
+                       message={"content": "example message"})
+        for row in [dict(type="system", sessionId=self.a),
+                    dict(type="system", cwd=str(self.root)),
+                    dict(message, cwd=str(self.root))]:
+            with self.subTest(row=row):
+                self.write(self.claude, [message, row])
+                self.call("--claude", self.b)
+        self.assertFalse((self.target / "launches").exists())
+
     def test_corrupt_stream(self):
         self.move(DAMAGE="1")
         self.assertFalse((self.target / self.codex).exists())

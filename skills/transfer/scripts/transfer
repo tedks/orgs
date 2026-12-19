@@ -153,11 +153,16 @@ def history(lane, stream, output=None):
                 require(row.get("ordinal") == ordinal, "broken paginated history")
             if kind == "response_item" and payload.get("type") == "message":
                 message = True
-        elif kind in ("user", "assistant"):
-            require(row["sessionId"] == lane["id"] and not row.get("isSidechain"),
-                    "wrong Claude history")
-            cwd = row["cwd"]
-            message = True
+        else:
+            require(row.get("sessionId", lane["id"]) == lane["id"]
+                    and not row.get("isSidechain"), "wrong Claude history")
+            if "cwd" in row:
+                require(isinstance(row["cwd"], str) and row["cwd"]
+                        and cwd in (None, row["cwd"]), "conflicting Claude workspace")
+                cwd = row["cwd"]
+            if kind in ("user", "assistant"):
+                require("sessionId" in row and "cwd" in row, "incomplete Claude message")
+                message = True
         ordinal += 1
     require(message and cwd, "no primary conversation")
     return cwd, digest.hexdigest()
