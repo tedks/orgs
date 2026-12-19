@@ -15,3 +15,12 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-12-19T18:27:22-00:00
+  who: Ted Smith
+  what: commented
+  comment: On the same harness-control-unit derivation at the transfer spec-only and
+    implementation revisions, nix flake check ran 123 core tests in 8.029s and the
+    mutation baseline passed. The next subprocess after KILLED wrong_session hit the
+    60s subprocess timeout. The next listed case is codex_event, not independently
+    isolated. Package and transport outputs present. No harness inputs changed between
+    revisions.
