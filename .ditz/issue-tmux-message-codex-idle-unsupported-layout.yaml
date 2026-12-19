@@ -85,3 +85,13 @@ log_events:
   who: Ted Smith
   what: stopped
   comment: ""
+- time: 2026-12-19T17:50:57-00:00
+  who: Ted Smith
+  what: commented
+  comment: 'Harbor Dec 19: retire-agent event 71d029d8439949548fe17fb4f48b9e6a deferred
+    before paste on idle Codex pane %1081. Observed boxed 282x93 pane, cursor x=2,
+    dim Ask Codex to do anything, border below composer, GPT-6-Sol status and separate
+    shortcuts row. Shared sender classified existing-input. Separate bounded manual
+    thanks got a new submitted row and answer. Retirement offer/exit pending, original
+    pane preserved. Reusable empty-composer, delivery, and exit support belong with
+    shared sender.'
