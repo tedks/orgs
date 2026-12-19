@@ -1,0 +1,17 @@
+id: transfer-interactive-qualification
+title: Qualify interactive same-ID restore across CLI versions with disposable logged-in
+  Codex and Claude fixtures
+desc: ""
+type: task
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-19T18:18:19-00:00
+references: []
+log_events:
+- time: 2026-12-19T18:18:19-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
