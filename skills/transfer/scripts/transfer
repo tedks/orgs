@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Move stopped CLI conversations to an independently configured Linux host."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "_shared/native"))
+from harness_identity import IdentityError, process
+from session_binding import ProcessPin, observe_native_session
+
+HOME = Path.home()
+PROC = Path("/proc")
+MAX_FILE = 128 << 20
+MAX_TOTAL = 512 << 20
+MAX_HEADER = 256 << 10
+NAME = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+VERSION = 1
+
+
+class Refusal(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refusal(message)
+
+
+def unique(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate JSON field or lane")
+    return result
+
+
+def selector(name, provider, sid):
+    require(re.fullmatch(NAME, name) and provider in ("claude", "codex")
+            and str(uuid.UUID(sid)) == sid, "invalid lane, harness or UUID")
+    return dict(name=name, provider=provider, id=sid)
+
+
+def roster(args):
+    if args.org:
+        with args.org.open("rb") as stream:
+            data = stream.read(MAX_HEADER + 1)
+        require(len(data) <= MAX_HEADER, "roster too large")
+        raw = json.loads(data, object_pairs_hook=unique)
+        require(isinstance(raw, dict) and all(isinstance(v, list) and len(v) == 2
+                                            for v in raw.values()), "invalid roster")
+        return [selector(k, *v) for k, v in raw.items()]
+    provider = "codex" if args.codex is not None else "claude"
+    return [selector(provider, provider, getattr(args, provider))]
+
+
+def check_group(name, lanes):
+    require(re.fullmatch(NAME, name) and 1 <= len(lanes) <= 64, "invalid name or lane count")
+    for key in ("id", "name"):
+        require(len({lane[key] for lane in lanes}) == len(lanes), "duplicate lane or UUID")
+
+
+def store(lane):
+    if lane["provider"] == "codex":
+        return HOME / ".codex/sessions"
+    return HOME / ".claude/projects"
+
+
+def locate(lane):
+    sid = lane["id"]
+    codex = lane["provider"] == "codex"
+    pattern = f"*/*/*/rollout-*-{sid}.jsonl" if codex else f"*/{sid}.jsonl"
+    matches = list(store(lane).glob(pattern))
+    if codex:
+        require(not any((HOME / ".codex/archived_sessions").glob(f"*-{sid}.jsonl")),
+                "archived Codex UUID")
+    require(len(matches) <= 1, "ambiguous conversation")
+    return matches[0] if matches else None
+
+
+def destination(lane):
+    sid = lane["id"]
+    if lane["provider"] == "codex":
+        pattern = r"\d{4}/\d\d/\d\d/rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-"
+    else:
+        pattern = r"-[A-Za-z0-9_-]*/"
+    require(re.fullmatch(pattern + sid + r"\.jsonl", lane["file"], re.ASCII),
+            "unsupported history path")
+    path = store(lane) / lane["file"]
+    require(path.resolve() == path, "symlink in history path")
+    if path.exists():
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and info.st_nlink == 1, "unsafe history file")
+    return path
+
+
+def workspace(cwd):
+    path = Path(cwd)
+    require(path.is_absolute() and path.is_dir() and str(path.resolve()) == cwd
+            and cwd.isprintable() and "#" not in cwd, "missing or noncanonical workspace")
+    def git(*args):
+        return subprocess.check_output(["git", "--no-optional-locks", "-C", cwd, *args],
+                                       stderr=subprocess.DEVNULL, timeout=30).decode().rstrip("\n")
+    if not any((p / ".git").exists() or (p / "HEAD").is_file() and (p / "objects").is_dir()
+               for p in [path, *path.parents]):
+        return ["directory"]
+    head = git("rev-parse", "--verify", "HEAD")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    if git("rev-parse", "--is-bare-repository") == "true":
+        return ["bare", branch, head]
+    require(not git("status", "--porcelain", "--untracked-files=all",
+                    "--ignore-submodules=none"), "checkpoint dirty workspace first")
+    return ["git", branch, head]
+
+
+def history(lane, stream, output=None):
+    """Hash and validate one bounded history, optionally staging the same bytes."""
+    size = lane["size"]
+    digest = hashlib.sha256()
+    cwd = None
+    ordinal = 0
+    paginated = False
+    message = False
+    while size:
+        line = stream.readline(min(size, 16 << 20))
+        require(line.endswith(b"\n"), "incomplete or oversized history record")
+        size -= len(line)
+        digest.update(line)
+        if output is not None:
+            output.write(line)
+        row = json.loads(line, object_pairs_hook=unique)
+        kind = row["type"]
+        if lane["provider"] == "codex":
+            payload = row.get("payload")
+            require(isinstance(payload, dict), "invalid Codex record")
+            if not ordinal:
+                require(kind == "session_meta" and payload["id"] == lane["id"]
+                        and payload["source"] == "cli", "wrong Codex CLI history")
+                cwd = payload["cwd"]
+                paginated = payload.get("history_mode") == "paginated"
+            if paginated:
+                require(row.get("ordinal") == ordinal, "broken paginated history")
+            if kind == "response_item" and payload.get("type") == "message":
+                message = True
+        else:
+            require(row.get("sessionId", lane["id"]) == lane["id"]
+                    and not row.get("isSidechain"), "wrong Claude history")
+            if "cwd" in row:
+                require(isinstance(row["cwd"], str) and row["cwd"]
+                        and cwd in (None, row["cwd"]), "conflicting Claude workspace")
+                cwd = row["cwd"]
+            if kind in ("user", "assistant"):
+                require("sessionId" in row and "cwd" in row, "incomplete Claude message")
+                message = True
+        ordinal += 1
+    require(message and cwd, "no primary conversation")
+    return cwd, digest.hexdigest()
+
+
+def pin(pid):
+    return ProcessPin(pid, process(pid)[1], (PROC / "sys/kernel/random/boot_id").read_text().strip())
+
+
+def offline(lanes):
+    """Secondary guard. Only the operator can attest exclusive control."""
+    ids = {lane["id"] for lane in lanes}
+    names = {Path(lane["file"]).name for lane in lanes}
+    for proc in PROC.glob("[0-9]*"):
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            comm = (proc / "comm").read_text().strip()
+            if comm.startswith("claude"):
+                result = observe_native_session("claude", pin(int(proc.name)))
+                require(result.get("session_id") not in ids, "Claude session still live")
+            elif comm.startswith("codex"):
+                if (proc / "stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                    continue
+                for fd in (proc / "fd").iterdir():
+                    try:
+                        require(Path(os.readlink(fd)).name not in names, "Codex history still open")
+                    except FileNotFoundError:
+                        continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+
+def snapshot(lanes, data):
+    total = 0
+    for lane in lanes:
+        path = locate(lane)
+        require(path, "missing conversation")
+        lane["file"] = str(path.relative_to(store(lane)))
+        path = destination(lane)
+        size = lane["size"] = path.stat().st_size
+        total += size
+        require(0 < size <= MAX_FILE and total <= MAX_TOTAL, "history size outside limits")
+        with path.open("rb") as stream:
+            lane["cwd"], lane["sha"] = history(lane, stream, data)
+            require(not stream.read(1), "history changed")
+        lane["workspace"] = workspace(lane["cwd"])
+
+
+def verify(path, lane):
+    with path.open("rb") as stream:
+        require(os.fstat(stream.fileno()).st_size == lane["size"]
+                and hashlib.sha256(stream.read(MAX_FILE)).hexdigest() == lane["sha"],
+                "history differs or changed")
+
+
+def tmux(*args):
+    return subprocess.check_output(["byobu-tmux", *args], text=True, timeout=15,
+                                   stdin=subprocess.DEVNULL).strip()
+
+
+def preflight(name, lanes):
+    check_group(name, lanes)
+    require(shutil.which("byobu-tmux"), "missing byobu-tmux")
+    check = subprocess.run(["byobu-tmux", "has-session", "-t", "=" + name],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    require(check.returncode == 1, "tmux name in use or unavailable")
+    total = 0
+    for lane in lanes:
+        selector(lane["name"], lane["provider"], lane["id"])
+        require(shutil.which(lane["provider"]), "missing destination harness")
+        size = lane["size"]
+        total += size
+        require(type(size) is int and 0 < size <= MAX_FILE and total <= MAX_TOTAL
+                and re.fullmatch("[a-f0-9]{64}", lane["sha"]), "invalid file metadata")
+        path = destination(lane)
+        existing = locate(lane)
+        if existing:
+            require(existing == path, "history at another path")
+            verify(existing, lane)
+        require(workspace(lane["cwd"]) == lane["workspace"], "workspace mismatch")
+    offline(lanes)
+
+
+def publish(lanes, data):
+    with contextlib.ExitStack() as stack:
+        staged = []
+        for lane in lanes:
+            path = destination(lane)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            tmp = stack.enter_context(tempfile.NamedTemporaryFile(dir=path.parent))
+            require(history(lane, data, tmp) == (lane["cwd"], lane["sha"]),
+                    "history metadata mismatch")
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            staged.append((tmp.name, path, lane))
+        require(not data.read(1), "unexpected extra data")
+        for source, path, lane in staged:
+            if not path.exists():
+                os.link(source, path)
+            verify(path, lane)
+
+
+def binding(pane, lane):
+    pid = int(tmux("display-message", "-p", "-t", pane, "#{pane_pid}"))
+    identity = pin(pid)
+    result = observe_native_session(lane["provider"], identity)
+    if result.get("state") != "observed":
+        return False
+    require(result["session_id"] == lane["id"], "destination opened a different UUID")
+    require((PROC / str(pid) / "cwd").resolve() == Path(lane["cwd"]), "wrong live workspace")
+    if lane["provider"] == "codex":
+        require(Path(result["transcript_path"]) == destination(lane), "wrong live rollout")
+    return True
+
+
+def launch(name, lanes):
+    session = None
+    started = []
+    for lane in lanes:
+        cmd = [shutil.which(lane["provider"])]
+        if lane["provider"] == "codex":
+            cmd.extend(["resume", "--no-daemon", "--no-alt-screen"])
+        else:
+            cmd.append("--resume")
+        target = ["new-window", "-t", session + ":"] if session else ["new-session", "-s", name]
+        output = tmux(*target, "-dP", "-F", "#{session_id} #{pane_id}", "-n", lane["name"],
+                      "-c", lane["cwd"], *cmd, lane["id"])
+        require(re.fullmatch(r"\$\d+ %\d+", output), "unconfirmed tmux launch")
+        current, pane = output.split()
+        require(session in (None, current), "tmux destination changed")
+        session = current
+        started.append((pane, lane))
+        print(f'{lane["name"]} launched in {pane}', file=sys.stderr, flush=True)
+    deadline = time.monotonic() + 45
+    pending = dict(started)
+    while pending and time.monotonic() < deadline:
+        for pane, lane in list(pending.items()):
+            if binding(pane, lane):
+                del pending[pane]
+        if pending:
+            time.sleep(1)
+    require(not pending and all(binding(p, l) for p, l in started),
+            "unverified destination identity, inspect new panes")
+    return [p for p, _ in started]
+
+
+def encode(obj):
+    return json.dumps(obj, separators=(",", ":"), sort_keys=True).encode() + b"\n"
+
+
+def receive():
+    data = sys.stdin.buffer
+    raw = data.readline(MAX_HEADER + 1)
+    require(len(raw) <= MAX_HEADER and raw.endswith(b"\n"), "invalid transfer header")
+    header = json.loads(raw, object_pairs_hook=unique)
+    name, lanes, action = header["name"], header["lanes"], header["action"]
+    require(header["version"] == VERSION and action in ("check", "move"), "incompatible peer")
+    preflight(name, lanes)
+    panes = []
+    if action == "move":
+        publish(lanes, data)
+        preflight(name, lanes)
+        for lane in lanes:
+            verify(destination(lane), lane)
+        panes = launch(name, lanes)
+    else:
+        require(not data.read(1), "unexpected preview payload")
+    sys.stdout.buffer.write(encode([hashlib.sha256(raw).hexdigest(), panes]))
+
+
+def exchange(host, name, lanes, data=None):
+    header = encode(dict(version=VERSION, action="check" if data is None else "move",
+                         name=name, lanes=lanes, nonce=uuid.uuid4().hex))
+    require(len(header) <= MAX_HEADER, "transfer header too long")
+    ssh = ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=10",
+           "-oClearAllForwardings=yes", "-oForwardAgent=no", "--", host, "~/.bin/transfer --receive"]
+    if data is None:
+        response = subprocess.check_output(ssh, input=header, timeout=90)
+    else:
+        data.seek(MAX_HEADER - len(header))
+        data.write(header)
+        data.seek(MAX_HEADER - len(header))
+        response = subprocess.check_output(ssh, stdin=data, timeout=600)
+    digest, panes = json.loads(response)
+    require(digest == hashlib.sha256(header).hexdigest() and isinstance(panes, list)
+            and len(panes) == (0 if data is None else len(lanes))
+            and len(set(panes)) == len(panes) and all(re.fullmatch(r"%\d+", p) for p in panes),
+            "invalid destination receipt")
+    return panes
+
+
+def send(args):
+    require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", args.host), "use an SSH alias")
+    require(args.stopped == args.move, "move requires both --move and --stopped")
+    lanes = roster(args)
+    require(lanes, "empty roster")
+    name = args.name or "transfer-" + lanes[0]["id"][:8]
+    check_group(name, lanes)
+    print(f"Destination {args.host} / {name}", flush=True)
+    with tempfile.TemporaryFile() as data:
+        data.seek(MAX_HEADER)
+        snapshot(lanes, data if args.move else None)
+        for lane in lanes:
+            print(lane["name"], lane["provider"], lane["id"], lane["size"], "bytes",
+                  lane["workspace"][0], lane["cwd"], flush=True)
+        if args.move:
+            offline(lanes)
+        exchange(args.host, name, lanes)
+        if not args.move:
+            print("Preview passed. No conversation sent or resumed.")
+            return
+        for lane in lanes:
+            verify(destination(lane), lane)
+            require(workspace(lane["cwd"]) == lane["workspace"], "workspace changed")
+        offline(lanes)
+        print("Sending histories. On any interruption inspect the destination before retrying.",
+              file=sys.stderr, flush=True)
+        panes = exchange(args.host, name, lanes, data)
+        for lane, pane in zip(lanes, panes):
+            print(f'{lane["name"]} verified {lane["id"]} in {pane}')
+        print(f"Attach with ssh -t {args.host} byobu-tmux attach -t ={name}")
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", help="trusted SSH alias (preview by default)")
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--codex", metavar="UUID")
+    sources.add_argument("--claude", metavar="UUID")
+    sources.add_argument("--org", type=Path, metavar="FILE", help="private JSON roster")
+    parser.add_argument("--name", help="new target tmux session")
+    parser.add_argument("--move", action="store_true", help="copy, verify and resume")
+    parser.add_argument("--stopped", action="store_true", help="attest shutdown and exclusive control")
+    receiver = sys.argv[1:] == ["--receive"]
+    args = None if receiver else parser.parse_args()
+    for key, default in (("CODEX_HOME", ".codex"), ("CLAUDE_CONFIG_DIR", ".claude")):
+        require(Path(os.getenv(key, HOME / default)) == HOME / default, "use default native stores")
+    require((PROC / "self/stat").exists(), "Linux procfs required")
+    fd = os.open(HOME, os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        receive() if receiver else send(args)
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError,
+            OSError, subprocess.SubprocessError, IdentityError) as exc:
+        # Do not echo parser diagnostics, raw payloads or native logs.
+        reason = str(exc) if isinstance(exc, Refusal) else type(exc).__name__
+        print("transfer incomplete:", reason, file=sys.stderr)
+        sys.exit(1)
