@@ -27,5 +27,19 @@ test_suite(
         "//tools/quota_reset:monitor_test",
         "//tools/real-desktop:cli_test",
         "//tools/standup:standup_test",
+        "//:transfer_test",
     ],
+)
+
+py_test(
+    name = "transfer_test",
+    srcs = ["skills/transfer/test_transfer.py"],
+    data = [
+        "skills/transfer/scripts/transfer",
+        "skills/_shared/native/codex_status.py",
+        "skills/_shared/native/harness_identity.py",
+        "skills/_shared/native/session_binding.py",
+    ],
+    main = "skills/transfer/test_transfer.py",
+    tags = ["no-remote"],
 )
