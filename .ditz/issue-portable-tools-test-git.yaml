@@ -1,0 +1,16 @@
+id: portable-tools-test-git
+title: Supply Git to Crystal and publication guard tests in the portable Bazel suite
+desc: ""
+type: bugfix
+component: default
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-12-19T18:18:21-00:00
+references: []
+log_events:
+- time: 2026-12-19T18:18:21-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
