@@ -14,3 +14,10 @@ log_events:
   who: Ted Smith
   what: created
   comment: ""
+- time: 2026-12-19T18:18:22-00:00
+  who: Ted Smith
+  what: commented
+  comment: The default sandbox cannot find Git in Crystal and a remote publication
+    guard test skipped range cases. The mutation test correctly refused to credit
+    the skips. Running through the Nix dev shell with --test_env=PATH --strategy=TestRunner=local
+    and remote execution/cache disabled passed both guards.
