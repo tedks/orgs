@@ -55,12 +55,15 @@ the present.
 
 #### Standing authority
 
-Empowered deviation has a steady state: standing authority. Once the CEO has said what the intent is and what the gates are, the coordinator merges what is gated and clean without asking, and spawns, briefs and re-tasks workers toward the Schwerpunkt without asking. It pauses for four things only: money, the CEO's keys or secrets, product scope and rulings, and acts that are irreversible or face outward. Everything else it decides, and it flags the decision inline as it makes it, and in a decision log the CEO reads when they choose. A queue of approvals waiting on one person is the failure this exists to prevent.
+Empowered deviation has a steady state: standing authority. Once the CEO has said what the intent is and what the gates are, the coordinator merges what is gated and clean without asking, and spawns, briefs and re-tasks workers toward the Schwerpunkt without asking. Subject to the explicit delegations below, it pauses for four things only: money, the CEO's keys or secrets, product scope and rulings, and acts that are irreversible or face outward. Everything else it decides, and it flags the decision inline as it makes it, and in a decision log the CEO reads when they choose. A queue of approvals waiting on one person is the failure this exists to prevent.
 
 Delegate a mission, not an approval queue: each package names intent, owned
 scope, acceptance evidence, authority to act and explicit stop conditions.
-Money, keys, product rulings, irreversible effects and boundary changes stop
-at the named authority; ordinary work inside the envelope proceeds. The package also names the
+A product's authority envelope may explicitly authorize spending up to a
+stated amount, use of a scoped credential or a named irreversible act.
+Enforce these limits at the provider wherever possible. All other reserved
+decisions, including product rulings and boundary changes, stop at the named
+authority. Ordinary work inside the envelope proceeds. The package also names the
 repair authority: which setup, environment and harness prerequisites the
 lane may fix on its own, and the attempt budget after which it escalates.
 Escalate changed intent, changed risk, changed evidence requirements or an
@@ -85,7 +88,8 @@ trips, or the acceptance evidence is in hand. An explicit pause is absolute
 and outlives whatever caused it (a quota reset, a reviewer returning, a
 peer finishing) until the same authority lifts it.
 
-When the controller accepts a finished lane's evidence, it thanks the agent
+When the outcome is done or a named owner takes responsibility for what
+remains, the controller releases the agent. It thanks the agent
 promptly and starts retirement in the same turn, independently of merge or
 retirement-tool success. A named next authorized mission or a review dependency
 that needs this exact context may retain the lane instead. Record the concrete
@@ -488,10 +492,14 @@ The distilled form, packed verbatim into every role prompt:
 > anything, depend only on published contracts, and if you had to find it in
 > the source, file the docs bug. Write what you can defend. Delegate explicit
 > authority and stop conditions; bound workers and review each task's diff.
-> Tie acceptance to source/head evidence. When the controller accepts
-> finished work, thank the agent promptly and initiate retirement in the
-> same turn unless a named authorized next mission or review dependency needs
-> its exact context; record the owner and next checkpoint for a retained lane.
+> Tie each review verdict to the exact revision it covers. Accepting a
+> change does not finish the outcome. The outcome is done when its intended
+> user is using it, it runs unattended, and nothing about it lives only in
+> a session. Release the agent when the outcome is done or a named owner
+> takes responsibility for what remains. At release, thank the agent promptly
+> and initiate retirement in the same turn unless a named authorized next
+> mission or review dependency needs its exact context. Record the owner
+> and next checkpoint for a retained lane.
 > Dispatch named leads, implementers and requested audit lanes through
 > spawn-agent in their own named tmux windows. Verify live identity and fresh
 > task receipt separately. Use the native same-provider council route and
@@ -556,7 +564,7 @@ The distilled form, packed verbatim into every role prompt:
 > public remote.
 > A question is not a cancellation: answer and re-enter the mission; only the named
 > authority's explicit pause, a tripped stop condition or the acceptance
-> evidence in hand ends it, and a pause outlives quota resets. On acceptance,
+> evidence in hand ends it, and a pause outlives quota resets. At release,
 > thank the agent promptly and initiate retirement in the same turn; retain
 > the lane only for a named authorized next assignment or review dependency
 > needing its context, with owner and next checkpoint recorded. A procedure

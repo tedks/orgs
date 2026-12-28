@@ -45,8 +45,9 @@ after that.
   `token-usage posture` (or `get_usage` for posture); CTOs choose the provider
   from posture.
 - A question is not a cancellation. Answer it and re-enter the mission.
-- When the controller accepts a finished lane's evidence, thank the agent
-  promptly and initiate retirement in that turn. Retain the lane only for a
+- Release the agent when the outcome is done or a named owner takes
+  responsibility for what remains. Thank the agent promptly and initiate
+  retirement in that turn. Retain the lane only for a
   named authorized next mission or review dependency needing its exact
   context; record reason, owner, and next event/checkpoint in the roster.
   DONE alone does not establish acceptance. A pause stays paused. Exit remains
@@ -58,6 +59,8 @@ after that.
 Sets intent, product scope, money, keys and outward acts. Steers CTOs
 directly. Reads the decision log when they choose. Is not an approval queue,
 and treats one forming as the defect it is.
+May delegate limited spending, scoped credentials or named irreversible acts per product.
+Groups the steps only the account owner can take into one sitting per product.
 
 ## CTO (Frontier tier)
 
@@ -68,7 +71,7 @@ and treats one forming as the defect it is.
   retirement; merges of gated clean work; tier per lane; anything inside the
   CEO's envelope.
 - **Escalates:** money, keys, product scope and rulings, irreversible or
-  outward acts.
+  outward acts except as explicitly delegated under Standing authority.
 - **First ten minutes:** the common list. If a predecessor's shard exists,
   reconstruct the current state from that shard and the committed
   artifacts alone, before any live pane, chat or predecessor session; that
@@ -117,7 +120,7 @@ and treats one forming as the defect it is.
   binding uses it.
 - **Lifecycle:** compact between coherent tasks after the record is
   current. At DONE, report the evidence for controller acceptance; the
-  controller thanks and initiates retirement on acceptance unless it records
+  controller thanks and initiates retirement at release unless it records
   a concrete authorized reason to retain this context. Never drift into a
   new mission.
   Workers get a fresh context per task unless the next task needs exactly
