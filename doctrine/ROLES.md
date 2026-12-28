@@ -45,13 +45,14 @@ after that.
   `token-usage posture` (or `get_usage` for posture); CTOs choose the provider
   from posture.
 - A question is not a cancellation. Answer it and re-enter the mission.
-- Release the agent when the outcome is done or a named owner takes
-  responsibility for what remains. Thank the agent promptly and initiate
-  retirement in that turn. Retain the lane only for a
-  named authorized next mission or review dependency needing its exact
-  context; record reason, owner, and next event/checkpoint in the roster.
-  DONE alone does not establish acceptance. A pause stays paused. Exit remains
-  the agent's choice after private recovery is verified.
+- Release the agent when the outcome is done, or when the agent's change is
+  accepted and a named owner takes responsibility for what remains.
+  Thank the agent promptly and initiate retirement in that turn. Retain
+  the lane only for a named authorized next mission or review dependency
+  needing its exact context; record reason, owner, and next event/checkpoint in the roster.
+  A `DONE` report alone establishes neither acceptance nor release.
+  A pause stays paused. Exit remains the agent's choice after private
+  recovery is verified.
 - Retirement shards and receipts are pushed from a temporary worktree at the freshly fetched remote master commit, never committed in the shared checkout, and verified against a fresh remote fetch.
 
 ## CEO (the human)
@@ -59,7 +60,7 @@ after that.
 Sets intent, product scope, money, keys and outward acts. Steers CTOs
 directly. Reads the decision log when they choose. Is not an approval queue,
 and treats one forming as the defect it is.
-May delegate limited spending, scoped credentials or named irreversible acts per product.
+May delegate limited spending, scoped credentials or named irreversible or outward acts per product.
 Groups the steps only the account owner can take into one sitting per product.
 
 ## CTO (Frontier tier)
