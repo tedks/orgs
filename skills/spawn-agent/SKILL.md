@@ -90,7 +90,7 @@ decide whether to steer or stop it.
 #### Identity-first
 
 For a model or provider change, confirm the responsible CTO authorized it.
-Under the November 2 ruling on `orgs-cto-self-migration-approver`, a CTO
+Under the November 2, 2026 ruling on `orgs-cto-self-migration-approver`, a CTO
 decides its own quota move and records why in the lane record.
 For such changes, record the target provider and model. The provider or normalized model
 selection must change. For the same provider, stop if the outgoing

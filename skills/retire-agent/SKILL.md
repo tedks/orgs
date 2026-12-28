@@ -52,12 +52,17 @@ or process-end proof to make the procedure finish.
   and its owner in the project tracker first. Follow the same retirement
   sequence. The decision stays in the tracker.
 
+For publication without exit, use `RETIRE-STAY-<event>`. Leave the
+session open. On a later `RETIRE-EXIT-<event>` reply, use `--resume STATE`
+for that same published event. This also covers older offers whose markers
+did not ask for exit. A pending result alone never authorizes input.
+
 Offer the waiting-list message to **every** agent, including Utility. An agent
-may decline or report DONE without leaving a shard. In either case the caller
+may decline or report DONE or STAY without leaving a shard. In either case the caller
 writes a private retirement record with `author: "caller"`, a
 `caller_authored` marker naming the lead and Ted's resume authority, and an
 `exact_resume_command` as its last field. Use `declined: true` for a decline
-or `no_agent_shard: true` for a reported DONE with no file. The controller
+or `no_agent_shard: true` for a reported DONE or STAY with no file. The controller
 adds a `Caller-authored` INDEX row and syncs a dotfiles `retirements` issue
 with the session ID, resume command, and private shard path before exit.
 Honestly name the source and uncertainty.
@@ -114,12 +119,12 @@ or another command, enable shell `pipefail` so the caller retains that status.
 Use `--wait 1200` for a 10–20 minute shard; the maximum is 1800 seconds.
 The script emits a private state path on failure. `scripts/retire.sh %PANE --resume PATH` continues
 observation after a delivered offer, without resending it. After an observed
-decline or a reported DONE with no shard, author the assigned shard then use
+decline or a reported DONE or STAY with no shard, author the assigned shard then use
 `scripts/retire.sh %PANE --resume PATH --caller-shard`.
 Only a proven pre-paste deferral permits `scripts/retire.sh %PANE --resume PATH --retry-deferred offer`
 (or `exit`). An ambiguous offer with a pinned positive paste and Enter can be
 observed on `scripts/retire.sh %PANE --resume PATH` without replay: only a final assistant
-`RETIRE-DONE` or `RETIRE-DECLINED` for that exact event advances disposition.
+`RETIRE-DONE`, `RETIRE-STAY` or `RETIRE-DECLINED` for that exact event advances disposition.
 The sender result remains ambiguous; absent or unsupported completion stays
 pending. Ambiguous exit attempts still require the independent native notice
 and original-process end, never another blind command.
@@ -139,7 +144,8 @@ but whose suffix the recognizer did not then know (for example the Claude
 disposition. Once the installed retire-agent recognizes that suffix, the plain
 resume recovers it. It rechecks the preserved offer bytes, observes the marker,
 validates the agent shard, publishes the shard and receipt, confirms both
-commits on a fresh fetch, and sends exit once. It never resends the offer.
+commits on a fresh fetch. It sends exit only with an explicit request to
+leave. It never resends the offer.
 
 The bare token footer was measured at 318 columns in Claude 2.1.332. It is a
 single grey positive integer count ending two columns before the composer

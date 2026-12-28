@@ -315,6 +315,11 @@ def terminal(directory, mode):
                 history = '• Assistant output cleared.\r\n'
                 cleared.unlink()
                 draw()
+            later_exit = directory / 'later-exit'
+            if later_exit.exists():
+                history = '● RETIRE-EXIT-' + event + '\r\n'
+                later_exit.unlink()
+                draw()
             fresh_decline = directory / 'human-fresh-decline'
             if fresh_decline.exists():
                 history = '● RETIRE-DECLINED-' + event + '\r\n'
@@ -446,7 +451,7 @@ def terminal(directory, mode):
                                 target = directory / 'outside.json'
                                 target.write_text(json.dumps(data))
                                 shard.symlink_to(target)
-                            elif mode not in ('decline', 'ambiguous-decline', 'no-shard'):
+                            elif mode not in ('decline', 'ambiguous-decline', 'no-shard', 'stay-no-shard'):
                                 shard.write_text(json.dumps(data))
                             if mode == 'push-reject':
                                 hook = directory / 'remote.git' / 'hooks' / 'pre-receive'
@@ -481,6 +486,8 @@ def terminal(directory, mode):
                             history += '• Accepted\r\n'
                             if payload != '/exit' and mode not in ('composer', 'claude-composer'):
                                 disposition = 'DECLINED' if mode.startswith('decline') else 'DONE'
+                                if mode in ('stay', 'stay-no-shard'):
+                                    disposition = 'STAY'
                                 if mode == 'quoted':
                                     history += 'RETIRE-DONE-' + event + '\r\n'
                                 elif mode == 'old':
@@ -2438,6 +2445,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(upgraded['disposition'], 'DONE')
         self.assertEqual(upgraded['offer']['payload_bytes'], len(legacy.encode()))
         self.assertRegex(upgraded['offer']['payload_sha256'], r'^[0-9a-f]{64}$')
+        self.request_exit_on_published_event(path, upgraded)
         self.assertEqual(self.observed()['pastes'], 1)
 
     def test_ambiguous_offer_time_only_footer_is_completion(self):
@@ -2788,7 +2796,8 @@ class Tests(unittest.TestCase):
         path, state = self.state()
         offer = Path(state['offer']['payload']).read_text()
         shard = json.loads(self.git('show', 'origin/master:' + state['shard']))
-        self.assertIn('If you want to keep this session open, say so without a marker.', offer)
+        self.assertIn('RETIRE-STAY-' + state['id'], offer)
+        self.assertIn('RETIRE-EXIT-' + state['id'], offer)
         self.assertIn('To request exit after writing your shard', offer)
         self.assertIn('decline writing the shard and request exit', offer)
         for field in ('recovery', 'landed_work', 'lessons', 'waiting.decision', 'waiting.owner'):
@@ -2811,6 +2820,48 @@ class Tests(unittest.TestCase):
         self.assertIn('missing or unsafe unique shard', result.stderr)
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
+    def request_exit_on_published_event(self, path, state):
+        self.assertNotIn('exit', state)
+        receipt = 'origin/master:' + state['handoff_receipt']
+        published = json.loads(self.git('show', receipt))
+        self.assertEqual(published['status'], 'handoff-verified')
+        self.assertEqual(self.observed()['pastes'], 1)
+        (self.directory / 'later-exit').touch()
+        self.wait_for(lambda: 'RETIRE-EXIT-' + state['id'] in
+                      self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        result = self.invoke('--resume', str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        final = json.loads(self.git('show', receipt))
+        self.assertEqual(final['status'], 'retired')
+        self.assertEqual(final['commit'], published['commit'])
+        self.assertEqual(self.observed()['pastes'], 1)
+        self.assertEqual(self.observed()['exit_enters'], 1)
+
+    def test_publish_and_stay_then_request_exit(self):
+        self.actor('stay')
+        result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('without an explicit exit request', result.stderr)
+        path, state = self.state()
+        self.assertEqual(state['disposition'], 'STAY')
+        self.assertEqual(self.invoke('--resume', str(path)).returncode, 2)
+        self.request_exit_on_published_event(path, self.state()[1])
+
+    def test_publish_and_stay_with_caller_record(self):
+        self.actor('stay-no-shard')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        self.assertTrue(state['agent_shard_missing'])
+        data = shard_data(state['id'], state['identity'])
+        data.update(author='caller', no_agent_shard=True,
+                    caller_authored='written by lead on behalf of the session; Ted may resume it',
+                    exact_resume_command='codex resume ' + FIXTURE_SESSION)
+        path.with_suffix('.shard').write_text(json.dumps(data))
+        result = self.invoke('--resume', str(path), '--caller-shard')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('without an explicit exit request', result.stderr)
+        self.request_exit_on_published_event(path, self.state()[1])
+
     def test_legacy_launch_mode_stays_pending_without_input(self):
         self.actor('decline')
         self.invoke()
@@ -2818,9 +2869,12 @@ class Tests(unittest.TestCase):
         state['mode'] = 'handoff:codex:model'
         path.write_text(json.dumps(state))
         before = self.observed()['pastes']
+        remote = self.git('rev-parse', 'origin/master')
         result = self.invoke('--resume', str(path))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('resume pane/mode differs', result.stderr)
+        self.git('fetch', 'origin', 'master')
+        self.assertEqual(self.git('rev-parse', 'origin/master'), remote)
         self.assertEqual(self.observed()['pastes'], before)
         self.assertEqual(json.loads(path.read_text()), state)
         self.assertFalse((self.directory / 'spawn.json').exists())

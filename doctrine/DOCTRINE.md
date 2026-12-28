@@ -242,7 +242,8 @@ Every record has one owner. Workers write unique artifacts; the lead alone
 owns the consolidated record, and no worker overwrites it. A record carries
 one current-state header, rewritten in place, above dated evidence that is
 only appended, so a reader who stops at the header is not misled by a stale
-line below it.
+line below it. Separate the exact tested and merged revisions in the evidence.
+Include failed attempts and any sends whose effects remain uncertain.
 
 The states of a message and of work are distinct and are reported
 separately: delivered, acknowledged, started, verified, accepted, merged,
@@ -279,10 +280,11 @@ than burying the final answer. Standups continue for active lanes only.
 ### Work handoff
 
 Everyone responsible for the work must be able to recover it without
-the departing session. Before release, leave the tested and merged heads,
-failed attempts and uncertain sends in the repository, tracker or owner's
-record. Never replay an uncertain send. Keep session identifiers and private
-paths in the owner's restricted record. Cite sanitized evidence publicly.
+the departing session. Before release, show who owns what remains, which
+holds apply and what can happen next in the repository, tracker or owner's
+record. Link the evidence. Never replay an uncertain send. Keep session
+identifiers and private paths in the owner's restricted record. Cite only
+sanitized evidence publicly.
 
 File each open product question in the project's `open-questions` tracker
 component. Include options, recommendation, deciding authority, impact and

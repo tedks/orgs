@@ -7,16 +7,21 @@ validation the controller preserves its bytes in
 session, and updates only its bounded generated section in `waiting/INDEX.md`. The `.md` file contains JSON.
 The agent must already have permission to write that private path. Workspace
 sandboxing or an approval modal can prevent this; never bypass permissions or
-send into a modal. The agent can decline or report DONE without leaving a
+send into a modal. The agent can decline or report DONE or STAY without leaving a
 shard. The authorized caller can then write the retirement shard through the
 deliberate caller continuation. The offer quotes
 [Ted's waiting-list text](offer.md) byte for byte before operational instructions.
-The current offer gives both markers an explicit meaning. Use
-`RETIRE-DONE-<event>` to request exit after publishing the agent's shard,
-or `RETIRE-DECLINED-<event>` to decline writing the shard and request exit
-after the caller publishes it. To stay, say so without a marker. The
-controller keeps the session open and arranges publication separately.
-Never infer an exit request from an older publication-only offer.
+Use `RETIRE-STAY-<event>` to publish and keep the session open. If no
+shard was left, use the existing caller continuation. The controller
+preserves the publication receipt and returns pending without exit input.
+To leave later, reply only `RETIRE-EXIT-<event>`. The controller resumes
+the same published event and verifies the new reply before requesting exit.
+
+Under the current offer, `RETIRE-DONE-<event>` requests exit after
+publication. `RETIRE-DECLINED-<event>` declines writing the shard and
+requests exit after the caller publishes it. An older publication-only
+offer carries no exit request. Use the same later exit reply, unless the
+controller has already attested the choice under the Claude footer rule.
 The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text
@@ -163,11 +168,11 @@ ended or document an accepted transfer. If a handle or child is still running,
 unknown, or orphaned without verified release, keep resource status pending and
 do not claim quiescence or submit DONE.
 
-After an observed decline, or a reported DONE with no shard, the caller writes
+After an observed decline, or a reported DONE or STAY with no shard, the caller writes
 the assigned file with `author: "caller"`, honest evidence attribution and
 uncertainty, and `caller_authored: "written by <lead> on behalf of the session;
 Ted may resume it"`. Record `declined: true` for a decline or
-`no_agent_shard: true` for a reported DONE with no file. The controller records
+`no_agent_shard: true` for a reported DONE or STAY with no file. The controller records
 the missing file before allowing that latter path. Supply the known native
 session ID and `exact_resume_command` as the last field. Codex uses
 `codex resume <session-id>`; Claude uses `cd <working-directory> && claude

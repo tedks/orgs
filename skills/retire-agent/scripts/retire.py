@@ -690,8 +690,8 @@ class Retirement:
         instruction = (f'Event {event}. Stop product work. Read {protocol} and write {shard} using its '
                        f'complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding}'
                        f' Record the session and resource receipts only.{resources} '
-                       'Do not exit yourself. Each marker below asks the controller to send exit after '
-                       'publication. If you want to keep this session open, say so without a marker. '
+                       'Do not exit yourself. To publish and keep this session open, reply only '
+                       f'RETIRE-STAY-{event}. You can request exit later with RETIRE-EXIT-{event}. '
                        f'To request exit after writing your shard, reply only RETIRE-DONE-{event}. '
                        'To decline writing the shard and request exit after the caller records the session '
                        f'with honest attribution, reply only RETIRE-DECLINED-{event}. Use no extra text.')
@@ -919,19 +919,19 @@ class Retirement:
         if not candidates:
             return None
         position = candidates[-1]
-        marker = re.fullmatch(r'[●•] RETIRE-(DONE|DECLINED)-' + event, rows[position].rstrip())
+        marker = re.fullmatch(r'[●•] RETIRE-(DONE|DECLINED|STAY|EXIT)-' + event, rows[position].rstrip())
         # A bullet-shaped Codex duration row is visually indistinguishable
         # from another assistant reply. Ignore it only when the pinned native
         # rollout says the latest completed turn ended with this marker.
         if (not marker and agent == 'codex' and len(candidates) >= 2
                 and codex_footer_row.fullmatch(rows[position].rstrip())):
             preceding = candidates[-2]
-            native_marker = re.fullmatch(r'[●•] RETIRE-(DONE|DECLINED)-' + event,
+            native_marker = re.fullmatch(r'[●•] RETIRE-(DONE|DECLINED|STAY|EXIT)-' + event,
                                          rows[preceding].rstrip())
             if (native_marker and self.codex_final_marker('RETIRE-' + native_marker[1] + '-' + event)):
                 position, marker = preceding, native_marker
                 self.state['native_marker_witness'] = True
-        if not marker:
+        if not marker or (marker[1] == 'EXIT' and not self.state.get('handoff_receipt')):
             return None
         tail = [row for row in rows[position + 1:]
                 if row.strip() and not (len(row.strip()) >= 3 and set(row.strip()) == {'─'})]
@@ -1017,8 +1017,8 @@ class Retirement:
             disposition = self.state.get('disposition')
             if disposition == 'DECLINED' and data.get('declined') is not True:
                 raise Stop('caller shard must record declined=true; do not invent agent thanks')
-            if disposition == 'DONE' and data.get('no_agent_shard') is not True:
-                raise Stop('caller shard after DONE must record no_agent_shard=true')
+            if disposition in ('DONE', 'STAY') and data.get('no_agent_shard') is not True:
+                raise Stop('caller shard after DONE or STAY must record no_agent_shard=true')
             if data.get('declined') is True and data.get('no_agent_shard') is True:
                 raise Stop('caller shard must name exactly one missing-shard cause')
             if not isinstance(data.get('caller_authored'), str) or not re.fullmatch(r'written by .+ on behalf of the session; Ted may resume it', data['caller_authored']):
@@ -1199,8 +1199,9 @@ class Retirement:
         tail = r'(?:[ \t]*\n)*\x1b\[0m' + re.escape(marker) + r'[ \t]*\n(?:[ \t]*\n)*'
         return counts, bool(re.fullmatch(tail, styled[models[-1].end():]))
 
-    def exit_requested(self):
-        attempt = self.state.get('exit', {})
+    @staticmethod
+    def exit_requested(state):
+        attempt = state.get('exit', {})
         requested = ((attempt.get('status') == 'delivered' and attempt.get('receipt') in ('command', 'submitted', 'queued'))
                      or (attempt.get('status') == 'ambiguous' and attempt.get('input_attempted') is True))
         if not requested or type(attempt.get('enters')) is not int or attempt['enters'] < 1:
@@ -1208,7 +1209,7 @@ class Retirement:
         return True
 
     def fresh_exit_notice(self, session_id):
-        if not self.exit_requested():
+        if not self.exit_requested(self.state):
             return False
         baseline = self.state.get('exit_notice')
         if not isinstance(baseline, dict) or baseline.get('session_id') != session_id:
@@ -1244,10 +1245,9 @@ class Retirement:
         state = state_record(self.path.read_text())
         if not re.fullmatch(r'[0-9a-f]{32}', state['id']) or self.path.stem != state['id']:
             raise Stop('invalid retirement event identity')
-        self.state = state
         # An old launch transaction may only finish observing a prior exit.
         observing = (self.args.mode == 'retire' and re.fullmatch(r'handoff:(codex|claude):.+', state['mode'])
-                     and state.get('handoff_receipt') and self.exit_requested()
+                     and state.get('handoff_receipt') and self.exit_requested(state)
                      and not getattr(self.args, 'retry_deferred', None)
                      and not getattr(self.args, 'caller_shard', False) and not state.get('spawn'))
         if state['pane'] != self.args.pane or (state['mode'] != self.args.mode and not observing):
@@ -1258,6 +1258,7 @@ class Retirement:
             raise Stop('invalid preserved receipt path')
         if state.get('handoff_receipt') and (not state.get('shard') or not re.fullmatch(r'[0-9a-f]{40,64}', state.get('shard_hash', ''))):
             raise Stop('malformed retirement handoff evidence')
+        self.state = state
         self.tmux = ['tmux', '-S', state['socket']]
 
     def execute(self):
@@ -1380,24 +1381,24 @@ class Retirement:
                     if ambiguous_offer and disposition:
                         self.audit('ambiguous-offer-completion-observed', disposition=disposition,
                                    status='ambiguous', receipt_type='assistant-final-marker')
-                    if disposition != 'DONE':
+                    if disposition not in ('DONE', 'STAY'):
                         raise Stop('agent declined; author caller shard then --resume --caller-shard' if disposition == 'DECLINED' else 'DONE not observed; resume observes, never resends')
-                if self.state.get('disposition') == 'DONE' and not shard.exists() and not shard.is_symlink():
+                if self.state.get('disposition') in ('DONE', 'STAY') and not shard.exists() and not shard.is_symlink():
                     if self.observed_claude_reply or self.state.get('attested_claude_reply'):
                         raise Stop('footer attestation requires the original agent-authored shard; preserve the pending event')
                     self.state['agent_shard_missing'] = True
                     self.persist()
                     raise Stop('agent left no shard; author caller shard then --resume --caller-shard')
             else:
-                if self.state.get('disposition') not in ('DECLINED', 'DONE'):
-                    raise Stop('caller continuation requires observed agent decline or DONE with no shard')
-                if self.state['disposition'] == 'DONE' and self.state.get('agent_shard_missing') is not True:
+                if self.state.get('disposition') not in ('DECLINED', 'DONE', 'STAY'):
+                    raise Stop('caller continuation requires observed decline or missing agent shard')
+                if self.state['disposition'] in ('DONE', 'STAY') and self.state.get('agent_shard_missing') is not True:
                     raise Stop('caller continuation requires recorded missing agent shard')
                 if self.state.get('offer', {}).get('status') == 'ambiguous':
                     self.observe_ambiguous_offer()
                     if self.observe() != self.state['disposition']:
                         raise Stop('caller continuation requires current observed agent decline' if self.state['disposition'] == 'DECLINED'
-                                   else 'caller continuation requires current observed agent DONE')
+                                   else 'caller continuation requires current observed agent ' + self.state['disposition'])
             self.verify_identity()
             with locked(self.common / 'retirement.lock'):  # Unique session publication.
                 data, content = self.validate_shard(shard)
@@ -1414,7 +1415,7 @@ class Retirement:
                                    reply_uuid=self.state['attested_claude_reply'])
                 if self.state.get('native_marker_witness'):
                     disposition = self.state.get('disposition')
-                    if disposition not in ('DONE', 'DECLINED') or not self.codex_final_marker('RETIRE-' + disposition + '-' + event):
+                    if disposition not in ('DONE', 'DECLINED', 'STAY') or not self.codex_final_marker('RETIRE-' + disposition + '-' + event):
                         raise Stop('native final marker no longer current before handoff publication')
                 waiting = self.records / 'waiting'
                 waiting.mkdir(mode=0o700, exist_ok=True)
@@ -1465,17 +1466,23 @@ class Retirement:
         if not self.state.get('exit'):
             if record['status'] == 'retired':
                 raise Stop('published retirement lacks a recorded exit request')
+            choice = self.state.get('disposition')
             if (self.state.get('offer', {}).get('marker_requests_exit') is not True
-                    or self.state.get('disposition') not in ('DONE', 'DECLINED')):
-                raise Stop('publication preserved without an explicit exit request')
+                    or choice not in ('DONE', 'DECLINED')):
+                # A controller-attested Claude reply already includes an exit choice.
+                if not self.state.get('attested_claude_reply'):
+                    if not self.args.resume or self.observe() != 'EXIT':
+                        raise Stop('publication preserved without an explicit exit request')
+                    choice = 'EXIT'
+                    self.audit('exit-request-observed', disposition=choice)
+            self.leave_requested = True
             if self.uses_legacy_pane_identity():
                 self.pin_legacy_live_pane()
             if self.ended():
                 raise Stop('handoff verified; original ended before exit request, fresh notice unavailable')
             self.verify_native_session(session_id)
             if self.state.get('native_marker_witness'):
-                disposition = self.state.get('disposition')
-                if disposition not in ('DONE', 'DECLINED') or not self.codex_final_marker('RETIRE-' + disposition + '-' + event):
+                if not self.codex_final_marker('RETIRE-' + choice + '-' + event):
                     raise Stop('handoff verified; native final marker no longer current')
             if self.state.get('native_session_id') and session_id != self.state['native_session_id']:
                 raise Stop('handoff verified; shard differs from offered native session ID')
@@ -1524,6 +1531,8 @@ class Retirement:
         if receipt.is_symlink() or not receipt.exists():
             return
         if self.state.get('handoff_receipt'):
+            if not self.state.get('exit') and not getattr(self, 'leave_requested', False):
+                return  # Publication alone does not request exit or change the receipt.
             record = self.verified_receipt
         else:
             record = receipt_record(receipt.read_text())

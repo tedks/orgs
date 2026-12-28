@@ -574,7 +574,7 @@ class ConfigTests(unittest.TestCase):
                     retirement.private = lambda: None
                     retirement.load_screen_helper = lambda: None
                     retirement.git = lambda *args: str(common)
-                    with patch.object(retirement, 'publish', side_effect=module.Stop('fixture reached publication')), patch.object(module.os, 'access', return_value=True):
+                    with patch.object(retirement, 'publish_receipt', side_effect=module.Stop('fixture reached publication')), patch.object(module.os, 'access', return_value=True):
                         try:
                             with self.assertRaisesRegex(module.Stop, reason):
                                 retirement.execute()
