@@ -691,7 +691,8 @@ class Retirement:
                        f'complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding}'
                        f' Record the session and resource receipts only.{resources} '
                        'Do not exit yourself. To publish and keep this session open, reply only '
-                       f'RETIRE-STAY-{event}. You can request exit later with RETIRE-EXIT-{event}. '
+                       f'RETIRE-STAY-{event}. Before requesting exit later with RETIRE-EXIT-{event}, '
+                       'release or transfer any resources acquired since publication and record receipts. '
                        f'To request exit after writing your shard, reply only RETIRE-DONE-{event}. '
                        'To decline writing the shard and request exit after the caller records the session '
                        f'with honest attribution, reply only RETIRE-DECLINED-{event}. Use no extra text.')
@@ -1252,6 +1253,8 @@ class Retirement:
                      and not getattr(self.args, 'caller_shard', False) and not state.get('spawn'))
         if state['pane'] != self.args.pane or (state['mode'] != self.args.mode and not observing):
             raise Stop('resume pane/mode differs')
+        if state.get('attested_claude_reply') and state.get('disposition') != 'DONE':
+            raise Stop('footer attestation requires an agent-authored DONE reply')
         if state.get('shard') and not re.fullmatch(r'waiting/[\w.-]+\.md', state['shard']):
             raise Stop('invalid preserved shard path')
         if state.get('handoff_receipt') and state['handoff_receipt'] != 'receipts/' + state['id'] + '.json':
@@ -1358,7 +1361,7 @@ class Retirement:
                 ambiguous_offer = self.state.get('offer', {}).get('status') == 'ambiguous'
                 if ambiguous_offer:
                     self.observe_ambiguous_offer()  # Recheck even a cached DONE before publication.
-                if ambiguous_offer or self.state.get('disposition') != 'DONE':
+                if ambiguous_offer or self.state.get('disposition') not in ('DONE', 'STAY'):
                     if not ambiguous_offer:
                         self.send('offer', self.offer_payload(event, shard))
                     deadline = time.monotonic() + self.args.wait
@@ -1470,7 +1473,7 @@ class Retirement:
             if (self.state.get('offer', {}).get('marker_requests_exit') is not True
                     or choice not in ('DONE', 'DECLINED')):
                 # A controller-attested Claude reply already includes an exit choice.
-                if not self.state.get('attested_claude_reply'):
+                if choice != 'DONE' or not self.state.get('attested_claude_reply'):
                     if not self.args.resume or self.observe() != 'EXIT':
                         raise Stop('publication preserved without an explicit exit request')
                     choice = 'EXIT'

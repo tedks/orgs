@@ -14,14 +14,17 @@ deliberate caller continuation. The offer quotes
 Use `RETIRE-STAY-<event>` to publish and keep the session open. If no
 shard was left, use the existing caller continuation. The controller
 preserves the publication receipt and returns pending without exit input.
-To leave later, reply only `RETIRE-EXIT-<event>`. The controller resumes
+Before leaving later, release or transfer anything acquired since publication
+and record receipts in the owner's record. Reply only `RETIRE-EXIT-<event>`.
+The controller resumes
 the same published event and verifies the new reply before requesting exit.
 
 Under the current offer, `RETIRE-DONE-<event>` requests exit after
 publication. `RETIRE-DECLINED-<event>` declines writing the shard and
 requests exit after the caller publishes it. An older publication-only
 offer carries no exit request. Use the same later exit reply, unless the
-controller has already attested the choice under the Claude footer rule.
+controller has already attested a DONE reply under the Claude footer rule.
+That rule never authorizes exit for a STAY reply.
 The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text

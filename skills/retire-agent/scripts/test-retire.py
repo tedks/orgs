@@ -52,8 +52,8 @@ def claude_hint_rows(mode, event, disposition):
     real = [row.replace(CLAUDE_HINT_EVENT, event) for row in (HERE / CLAUDE_HINT_FIXTURE).read_text().split('\n')
             if row and not row.startswith('#')]
     rows = list(real)
-    if disposition == 'DECLINED':
-        rows[0] = rows[0].replace('RETIRE-DONE-', 'RETIRE-DECLINED-')
+    if disposition in ('DECLINED', 'STAY'):
+        rows[0] = rows[0].replace('RETIRE-DONE-', 'RETIRE-' + disposition + '-')
     marker, hint, permission = rows[0], rows[1], rows[6]
     assert 'RETIRE-' in marker and '●' in marker and 'new task?' in hint and '1 agent' in permission
     if mode.endswith('no-agent'):
@@ -453,7 +453,7 @@ def terminal(directory, mode):
                                 shard.symlink_to(target)
                             elif mode not in ('decline', 'ambiguous-decline', 'no-shard', 'stay-no-shard'):
                                 shard.write_text(json.dumps(data))
-                            if mode == 'push-reject':
+                            if mode in ('push-reject', 'stay-push-reject'):
                                 hook = directory / 'remote.git' / 'hooks' / 'pre-receive'
                                 hook.write_text('#!/bin/sh\nexit 1\n')
                                 hook.chmod(0o700)
@@ -486,7 +486,7 @@ def terminal(directory, mode):
                             history += '• Accepted\r\n'
                             if payload != '/exit' and mode not in ('composer', 'claude-composer'):
                                 disposition = 'DECLINED' if mode.startswith('decline') else 'DONE'
-                                if mode in ('stay', 'stay-no-shard'):
+                                if mode in ('stay', 'stay-no-shard', 'stay-push-reject', 'claude-hint-stay-duration'):
                                     disposition = 'STAY'
                                 if mode == 'quoted':
                                     history += 'RETIRE-DONE-' + event + '\r\n'
@@ -3416,6 +3416,23 @@ class Tests(unittest.TestCase):
         self.assertFalse((self.repo / '.git' / 'retirements').exists())
         self.assertEqual(self.observed()['pastes'], 0)
 
+    def test_saved_stay_survives_failed_publication_and_cleared_screen(self):
+        self.actor('stay-push-reject')
+        failed = self.invoke()
+        self.assertEqual(failed.returncode, 2, failed.stderr)
+        self.assertIn('private publication failed', failed.stderr)
+        path, state = self.state()
+        self.assertEqual(state['disposition'], 'STAY')
+        self.assertNotIn('handoff_receipt', state)
+        (self.directory / 'remote.git' / 'hooks' / 'pre-receive').unlink()
+        (self.directory / 'human-cleared-history').touch()
+        self.wait_for(lambda: 'RETIRE-STAY' not in self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        resumed = self.invoke('--resume', str(path))
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('without an explicit exit request', resumed.stderr)
+        self.assertEqual(self.state()[1]['id'], state['id'])
+        self.request_exit_on_published_event(path, self.state()[1])
+
     def test_saved_done_survives_cleared_screen(self):
         self.actor('missing-role')
         self.invoke('--waiting')
@@ -4168,8 +4185,8 @@ class Tests(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 self.assertIsNone(self.observe_claude_status_frame(rows, capture_error=error))
 
-    def unrecognized_claude_footer(self):
-        self.actor('claude-hint-duration')
+    def unrecognized_claude_footer(self, disposition='DONE'):
+        self.actor('claude-hint-stay-duration' if disposition == 'STAY' else 'claude-hint-duration')
         pending = self.invoke()
         self.assertEqual(pending.returncode, 2, pending.stderr)
         path, state = self.state()
@@ -4181,9 +4198,24 @@ class Tests(unittest.TestCase):
         (config / 'session-state' / (FIXTURE_SESSION + '.status.json')).write_text(json.dumps(snapshot))
         reply = {'type': 'assistant', 'sessionId': FIXTURE_SESSION, 'isSidechain': False,
                  'uuid': str(uuid.uuid4()), 'message': {'id': 'fixture-message', 'role': 'assistant',
-                 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'RETIRE-DONE-' + state['id']}]}}
+                 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'RETIRE-' + disposition + '-' + state['id']}]}}
         transcript.write_text(json.dumps(reply) + '\n')
         return path, transcript, reply
+
+    def test_claude_footer_attestation_cannot_override_stay(self):
+        path, _, reply = self.unrecognized_claude_footer('STAY')
+        self.assertIn('RETIRE-STAY-', self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        state = self.state()[1]
+        self.assertNotIn('attested_claude_reply', state)
+        self.assertNotIn('exit', state)
+        state.update(disposition='STAY', attested_claude_reply=reply['uuid'])
+        path.write_text(json.dumps(state))
+        result = self.invoke('--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('footer attestation requires an agent-authored DONE reply', result.stderr)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
 
     def test_attested_claude_footer_finishes_same_event_once(self):
         path, transcript, reply = self.unrecognized_claude_footer()
