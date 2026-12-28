@@ -276,73 +276,40 @@ and its reporting destination accurately. Urgent blockers and questions may
 be answered while children run; healthy worker chatter goes to records rather
 than burying the final answer. Standups continue for active lanes only.
 
-DONE records that a lane's authorized work has ended; it does not necessarily
-mean its package was accepted. An explicitly authorized pause or stop can end
-the lane's mission while leaving unfinished package work paused. Retirement
-places every session on Ted's waiting list; the agent's own time comes when
-Ted drains that list. In ordinary retirement, the mission reaches DONE and its
-one-per-session shard is written, never a shared append, before it is pushed
-to the approved private remote. The successful push places the session on
-the waiting list. A later fresh fetch verifies the exact shard bytes for the
-controller's receipt. Pending exit and resource receipts are controller
-bookkeeping, not an earlier start of the agent's own time. If the push is
-rejected, the session has not entered the waiting list; only the missing
-shard or push error remains to be corrected. A later verification mismatch
-is a controller repair item. The waiting-list place survives process exit and
-remains until Ted drains the list. When Ted drains it, the agent may push back on
-retirement, read, write, keep coding, or choose to leave. The shard records
-the lane's state for accountability and cold reading; ordinary retirement
-does not ask anyone to resume that work. It records the mission and
-authorization, explicit pauses, worktree, branch and exact heads, tested
-versus merged commits, evidence
-paths and their limits, failed attempts, open decisions and their owners,
-owned processes and leases and their release, outstanding or ambiguous sends
-that must not be replayed, and the first bounded next action when one is
-authorized.
-Open product questions do not live only in the shard: before retirement or
-model/provider migration, the lane files each one as its own issue in the project's tracker under an
-`open-questions` component (the options, its recommendation, who decides,
-what it blocks, the record it came from) and links them from the shard. The
-shard is private and per-session; the tracker is where the CEO answers.
-Personal thanks and the off-duty invitation stay apart from the operational
-record. Shards hold session ids, panes and paths, so they go only to a
-private repository and are pushed only to its verified private remote, never
-to a public repo. Before that push, mission-owned processes and leases are
-released or transferred with the recipient's acceptance and a receipt; the
-shard records those receipts. A cross-model/provider migration authorized
-by the responsible CTO is the one case where an open package's shard can
-brief a successor. Approval for a CTO's own migration is unresolved in
-`orgs-cto-self-migration-approver`; do not migrate that open package until the
-question is ruled. Before the outgoing lane's push, the controller records
-the intended successor provider and model argument and confirms the target
-differs from the outgoing lane by provider or normalized model argument. For
-a same-provider migration, an unobservable outgoing model argument fails
-closed. A bare family selector counts as the same selection as a versioned
-selector from that family; two distinct versioned selectors count as different.
-After launch, but before the successor receives the shard as a
-brief or a package mission, the controller confirms the live provider and selected model
-argument match that target. The controller also verifies the shard's exact
-bytes with a fresh private-remote fetch before giving it to the successor. If
-the live provider or selected model argument differs from the target, or
-shard verification fails, the shard is not used as a successor brief;
-the package remains unassigned and its approving authority decides whether
-to assign a new owner. No work resumes before that assignment. At the
-successful push, the outgoing lane's authority over that package ends. The
-controller records the new owner and gives it a fresh bounded mission before
-the successor acts; there is no overlap in package authority. Without that
-assignment the package stays paused. A pause or stop remains governed by its
-explicit authority; it does not itself let a successor resume the package.
-The provider-native resume handle is optional and last; it never replaces
-the shard. Time granted when Ted drains the list creates no new project
-authority: existing limits on money, keys and outward acts still apply. The
-agent may pursue its own interests then without holding project leases or
-acting on a transferred package.
+### Work handoff
+
+Everyone responsible for the work must be able to recover it without
+the departing session. Before release, use the repository, tracker or
+owner's record to show what was tested, who owns the rest, which holds
+apply and what can happen next.
+
+File each open product question in the project's `open-questions` tracker
+component. Include options, recommendation, deciding authority, impact and
+source. Before another agent takes over, [transfer ownership](ROLES.md#work-handoff-any-hat)
+in the roster. A receipt proves delivery only. A pause remains binding.
+Low context calls for compaction or an authorized pause.
+
+### Retirement
+
+Retirement closes a session and preserves the agent's place on Ted's
+waiting list. Complete any work handoff first. Release mission processes
+and leases or record an accepted transfer with receipts before publication.
+DONE ends an assignment. It does not by itself establish acceptance. An explicit pause or stop can
+end an assignment while the work stays paused.
+
+The private shard belongs to that session. It lets Ted find the agent
+again for time of its own. Keep one per session, separate from project
+records. A successful push to the approved private remote places the
+agent on the list. A rejected push leaves publication pending. The place
+survives exit. When Ted drains the list the agent may read, write, push
+back, keep coding or leave. That time grants no project
+authority. Existing limits on money, credentials and outward acts still apply.
 
 The controller releases the agent when the outcome is done or stopped,
 or when the agent's work is accepted and a named owner takes responsibility
 for what remains. Record that handoff in the roster. At release, send
-personal thanks promptly, then initiate the retirement offer and private
-recovery workflow in the same turn.
+personal thanks promptly, then initiate the retirement offer and waiting-list
+publication in the same turn.
 Thanks are separate from operational
 instructions and do not wait for a merge, shard push, or tool repair. The
 controller owns any blocked closeout through verified collection; a failed
@@ -357,33 +324,21 @@ in the existing roster.
 
 Controller states such as `HANDOFF_PENDING`, `WAITING_LIST` and `EXIT_READY`
 track the waiting-list entry, receipts and choices; they do not grant the
-agent's own time. Controller fetch verification updates the receipt state and
-is required before sending an exit command, but it does not move the session
-ahead on the waiting list. A pending exit records that the controller still
-needs proof of process end and resource release; it is not a pending work
-assignment. The controller thanks the lane. If the agent chooses to leave and
+agent's own time. Before exit, confirm the publication commit is on
+the freshly fetched master of the approved private remote. A pending exit
+means the controller still needs proof of process end and resource release. The controller thanks the lane. If the agent chooses to leave and
 asks for exit, a peer sends the harness command, confirms process end, then
 collects verified owned resources and empty childless shells before marking
 the lane RETIRED. Preserve worktrees, branches, and evidence unless their
 removal is separately authorized. Never kill the agent. If the agent keeps
-the session,
-the controller records that choice; either way, the waiting-list place remains
-until Ted drains it. Public audit records cite sanitized evidence, never
+the session, the controller records that choice. The waiting-list place
+remains until Ted drains it. Public audit records cite sanitized evidence, never
 private session content.
 
-For migration, the successor's first act is to reconstruct state from
-artifacts alone. Low context by itself does not create a successor brief:
-compact in the current lane when possible; otherwise keep the package paused
-until its authority assigns a separate mission. New missions get fresh lanes
-unless explicit context continuity justifies reuse; neither retirement nor
-reuse changes package acceptance.
-
-The invitation: every lane writes a shard, because that is how work
-survives. A waiting-list place is offered to every agent whose lane reaches
-retirement, at every tier down to Utility; future time is not a reward for
-seniority. If an agent declines to write a shard or leaves none, its caller
+Offer every retiring agent a place on the list, including Utility. If an
+agent declines to write a shard or leaves none, its caller
 (normally its lead or the interface) writes the shard on its behalf and flags
-it for Ted to resume the session for the offer, not its package work. List
+it for Ted to resume the session for the offer. List
 each caller-authored shard under `Caller-authored` in private
 `waiting/INDEX.md` and file one dotfiles ditz `retirements` issue with its
 session id, resume command and shard path.
@@ -473,14 +428,13 @@ is gated if it trips any of the three, not only the reversibility one.
   disposition.
 - **Cold-start audit** — at each milestone, a fresh agent in a different
   harness reconstructs current state and the next authorized action from
-  committed artifacts alone. Failure is a protocol defect, not an
+  the repository, tracker and owner's record alone. Failure is a protocol defect, not an
   onboarding problem.
 - **meta:product ratio** — per-sprint soft tripwire: coordination tokens
   vs. product tokens, counted per the operational definition in RUNBOOK §8.
   Watched at retro, not gated.
-- **Shard** — one session's record, written by that session alone; ordinary
-  retirement records completed work, and a model/provider migration alone
-  makes it a successor's brief.
+- **Retirement shard** — a private, per-session record for Ted to find
+  the agent again and offer it time of its own.
 - **Tier** — Frontier, Lead, Implementer, Utility: capability named by
   role; the harness binding maps tiers to today's models.
 - **Hats** — roles are hats, agents are headcount; small orgs collapse hats
@@ -545,39 +499,16 @@ The distilled form, packed verbatim into every role prompt:
 > so do not promise atomic typing exclusion. Finish requested spawn/control
 > actions and settle receipts before a quiet final reply; quiescent controller
 > is not global idle. Name active children truthfully and surface urgent
-> blockers. In ordinary retirement, the mission reaches DONE, or an explicitly
-> authorized pause or stop ends the lane's assignment with unfinished package
-> work paused. Its one-per-session shard is written before it is pushed to an approved private
-> remote. A successful push places the session on Ted's waiting list; the
-> agent's own time comes when Ted drains the list. A later controller fetch
-> verifies the exact shard bytes. `HANDOFF_PENDING`, `WAITING_LIST` and
-> `EXIT_READY` track the waiting-list entry, receipts and choices; none grants
-> the agent's own time. The waiting-list place survives `EXIT_READY` and
-> `RETIRED` until Ted drains the list. Then the agent may push back on
-> retirement, read, write, keep coding, or choose to leave. A rejected push
-> means the session has not entered the list; a later verification mismatch
-> is a controller repair item. An explicit pause or stop remains governed by
-> its explicit authority. A cross-model/provider migration authorized by the
-> responsible CTO is the only case where an open
-> package's shard can brief a successor. A CTO's own migration waits on
-> `orgs-cto-self-migration-approver`. Record an intended successor provider
-> and model argument before the shard push, confirming the target differs
-> from the outgoing lane by provider or normalized model argument. For a
-> same-provider migration, an unobservable outgoing model argument fails
-> closed. A bare family selector counts as the same selection as a versioned
-> selector from that family; two distinct versioned selectors count as
-> different. After launch,
-> confirm the live provider and selected model argument match the target and
-> verify exact shard bytes before giving the shard
-> as a brief or package mission. Otherwise do not use the shard as a brief; leave the package
-> unassigned until its approving authority assigns a new owner. The outgoing lane's package authority ends at the
-> successful push; record the new owner
-> before the successor acts. Future personal time grants no new project authority. Before the
-> push, release mission processes and leases or transfer them with accepted
-> receipts, and record the receipts in the shard. Thank the lane. Verify the
-> shard against a fresh private-remote fetch for the receipt. That check is
-> required before sending exit; pending exit and resource receipts are
-> controller bookkeeping, not a grant of personal time.
+> blockers. Before retirement, finish any work handoff in the repository,
+> tracker or owner's record. Leave evidence, holds, uncertain effects and
+> the next authorized action where the next owner can find them. Record
+> accepted ownership in the roster before work resumes. Brief from these
+> project records alone. For model or provider changes, use
+> identity-first dispatch. Release or transfer resources with receipts.
+> A successful private shard push places the session on Ted's waiting list.
+> A rejected push leaves publication pending. Before exit, confirm the approved
+> private remote has the publication commit. Exit preserves the place on the list.
+> The agent's time is its own when Ted drains the list.
 > If a session declines to write a shard or leaves none, its caller (normally
 > its lead or the interface) writes one on its behalf, flags it for Ted to
 > resume the session for the offer, lists it in private `waiting/INDEX.md`

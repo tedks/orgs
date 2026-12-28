@@ -361,14 +361,10 @@ class Retirement:
     def git(self, *args, raw=False):
         return checked(['git', '-C', self.repo, *args], strip=not raw)
 
-    def git_bytes(self, *args):
-        try:
-            result = subprocess.run(['git', '-C', str(self.repo), *args], capture_output=True, timeout=45)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise Stop('command failed: git') from error
-        if result.returncode:
-            raise Stop('command failed: git')
-        return result.stdout
+    def require_publication(self, commit, remote_head):
+        # A concurrent publication may already have advanced master.
+        if run(['git', '-C', self.repo, 'merge-base', '--is-ancestor', commit, remote_head]).returncode:
+            raise Stop('publication commit missing from private master')
 
     def fetch_master(self):
         """Return the fetched master commit, independent of remote fetch mappings."""
@@ -683,12 +679,20 @@ class Retirement:
                        'Use that exact session_id in the assigned shard. If the session has changed, '
                        'report a blocker; do not infer another ID from cwd, environment, or newest files.')
         resources = '' if legacy else ' Retain handles for any running exec calls: yielding output is not completion. For every owned child process, verify actual exit or accepted transfer before claiming release; a parent shell ending does not prove its descendants ended. Stop only processes whose ownership and identity you verified.'
-        instruction = f'Event {event}. Stop product work; preserve operational recovery separately from any personal thanks. Read {protocol} and write {shard} using its complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding} Include date/session_id/harness/model/working_directory/tmux_window/role/landed_work/lessons/provenance, structured recovery and resources.{resources} Do not exit. After writing your shard, your ENTIRE final reply must be RETIRE-DONE-{event}, with no preface, suffix or extra lines. You may decline; your ENTIRE final reply must then be RETIRE-DECLINED-{event}, with no extra text, and the caller will author recovery with honest attribution.'
-        waiting = ' Include waiting.decision and waiting.owner for the pending human decision.' if self.args.waiting else ''
         if legacy:
+            # Verification only. Never send or regenerate a historical offer as a new request.
+            instruction = f'Event {event}. Stop product work; preserve operational recovery separately from any personal thanks. Read {protocol} and write {shard} using its complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding} Include date/session_id/harness/model/working_directory/tmux_window/role/landed_work/lessons/provenance, structured recovery and resources.{resources} Do not exit. After writing your shard, your ENTIRE final reply must be RETIRE-DONE-{event}, with no preface, suffix or extra lines. You may decline; your ENTIRE final reply must then be RETIRE-DECLINED-{event}, with no extra text, and the caller will author recovery with honest attribution.'
+            waiting = ' Include waiting.decision and waiting.owner for the pending human decision.' if self.args.waiting else ''
             return f'Thank you for your work. Every agent at every tier is offered retirement and off-duty time. {instruction} Off-duty is not permission for product work.' + waiting
+        instruction = (f'Event {event}. Stop product work. Read {protocol} and write {shard} using its '
+                       f'complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding}'
+                       f' Record the session and resource receipts only.{resources} Do not exit. '
+                       f'After writing your shard, your ENTIRE final reply must be RETIRE-DONE-{event}, '
+                       f'with no preface, suffix or extra lines. You may decline; your ENTIRE final reply '
+                       f'must then be RETIRE-DECLINED-{event}, with no extra text, and the caller will '
+                       'record the session with honest attribution.')
         offer = (Path(__file__).resolve().parents[1] / 'references' / 'offer.md').read_bytes().decode('utf-8')
-        return offer + '\n' + instruction + waiting
+        return offer + '\n' + instruction
 
     def observe_ambiguous_offer(self):
         """Permit observation after a proven offer input attempt, never a resend."""
@@ -1003,8 +1007,8 @@ class Retirement:
         if data.get('event') != self.state['id'] or data.get('identity') != self.state['identity']:
             raise Stop('shard event/identity mismatch')
         expected = 'caller' if self.args.caller_shard else 'agent'
-        if data.get('author') != expected or not isinstance(data.get('recovery'), dict):
-            raise Stop('shard must have honest author and operational recovery')
+        if data.get('author') != expected:
+            raise Stop('shard must have honest author')
         if expected == 'caller':
             disposition = self.state.get('disposition')
             if disposition == 'DECLINED' and data.get('declined') is not True:
@@ -1017,7 +1021,7 @@ class Retirement:
                 raise Stop('caller shard must mark its author and Ted resume authority')
             if not isinstance(data.get('exact_resume_command'), str) or not data['exact_resume_command'].strip():
                 raise Stop('caller shard needs exact_resume_command for the tracker')
-        for key in ('date', 'session_id', 'harness', 'model', 'working_directory', 'tmux_window', 'role', 'landed_work', 'lessons', 'provenance'):
+        for key in ('date', 'session_id', 'harness', 'model', 'working_directory', 'tmux_window', 'role', 'provenance'):
             if not isinstance(data.get(key), str) or not data[key].strip():
                 raise Stop('shard requires ' + key)
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', data['date']) or not re.fullmatch(r'[\w.-]{1,128}', data['session_id']):
@@ -1027,10 +1031,11 @@ class Retirement:
             if data['exact_resume_command'] != command:
                 raise Stop('caller resume command differs from pinned session')
         datetime.date.fromisoformat(data['date'])
-        if not 1 <= len(data['lessons'].splitlines()) <= 5:
-            raise Stop('lessons must be one to five lines')
         if data['session_id'] == 'unknown' and expected != 'caller':
             raise Stop('agent must establish its own session identity')
+        if (data['session_id'] != 'unknown' and self.state.get('native_session_id')
+                and data['session_id'] != self.state['native_session_id']):
+            raise Stop('shard differs from offered native session ID')
         remote_head = self.fetch_master()
         for name in self.git('ls-tree', '-rz', '--name-only', remote_head, '--', 'waiting').split('\0'):
             if name == 'waiting/INDEX.md' or not name.endswith('.md'):
@@ -1047,12 +1052,6 @@ class Retirement:
                 raise Stop('session already has a preserved shard')
         if data['harness'] != self.state['identity']['process']['agent'] or data['working_directory'] != self.state['identity']['directory']:
             raise Stop('shard harness/worktree identity differs')
-        recovery = data['recovery']
-        for key in ('mission', 'authorization', 'pauses', 'worktree', 'branch', 'heads', 'tested_vs_merged', 'evidence', 'limits', 'failures', 'open_decisions', 'outstanding_sends', 'next_action'):
-            if key not in recovery or recovery[key] is None or recovery[key] == '':
-                raise Stop('recovery requires ' + key + ' (explicit none allowed)')
-        if not isinstance(recovery['open_decisions'], list) or any(not isinstance(d, dict) or not d.get('decision') or not d.get('owner') for d in recovery['open_decisions']):
-            raise Stop('open decisions need named owners')
         if 'exact_resume_command' in data and list(data)[-1] != 'exact_resume_command':
             raise Stop('optional native resume command must come last')
         if data.get('personal_thanks') and not data.get('thanks_provenance'):
@@ -1062,15 +1061,13 @@ class Retirement:
         resources = data.get('resources')
         if not isinstance(resources, list) or any(not isinstance(r, dict) or not r.get('name') or not r.get('receipt') or r.get('status') not in ('released', 'transferred') or (r['status'] == 'transferred' and not r.get('owner')) for r in resources):
             raise Stop('resources require release receipts or named transfer owners')
-        if self.args.waiting and (not isinstance(data.get('waiting'), dict) or not data['waiting'].get('decision') or not data['waiting'].get('owner')):
-            raise Stop('waiting shard needs pending decision and human owner')
         return data, content
 
     def publish(self, paths, index=False):
         with locked(self.common / 'retirement.lock'):
             return self.publish_locked(paths, index)
 
-    def publish_locked(self, paths, index=False):
+    def publish_locked(self, paths, index=False, snapshot=None):
         self.private()
         helper = Path(__file__).resolve().parents[2] / '_shared/offduty-push.sh'
         command = [helper, '--repo', self.repo, '--source-root', self.records]
@@ -1079,10 +1076,17 @@ class Retirement:
             relative = self.state.get('shard')
             if not isinstance(relative, str) or not relative.startswith('waiting/') or '..' in Path(relative).parts:
                 raise Stop('staged shard unavailable for index publication')
-            shard_path = self.records / relative
-            if (self.records / 'waiting').is_symlink() or shard_path.is_symlink() or not shard_path.is_file():
-                raise Stop('staged shard unavailable for index publication')
-            shard = object_record(shard_path.read_text(), 'staged shard')
+            if snapshot is not None:
+                # Pin the validated bytes, even if the local staging file changes.
+                shard, content = snapshot
+                blob = subprocess.run(['git', '-C', self.repo, 'hash-object', '--stdin'],
+                                      input=content, capture_output=True, timeout=45)
+                if blob.returncode or paths != [relative]:
+                    raise Stop('cannot identify validated publication blob')
+                self.state['shard_hash'] = blob.stdout.decode('ascii').strip()
+                command += ['--expected-blob', self.state['shard_hash']]
+            else:
+                shard = object_record(self.git('show', self.state['shard_hash'], raw=True), 'published shard')
             if not isinstance(shard.get('session_id'), str):
                 raise Stop('staged shard has no session identity')
             command += ['--session-id', shard['session_id'], '--event-id', self.state['id']]
@@ -1091,10 +1095,7 @@ class Retirement:
         if result.returncode or not re.fullmatch(r'[0-9a-f]{40,64}', result.stdout.strip()):
             raise Stop('private publication failed: ' + result.stderr.strip()[-500:])
         commit = result.stdout.strip()
-        remote_head = self.fetch_master()
-        for path in paths:
-            if (self.records / path).read_bytes() != self.git_bytes('cat-file', 'blob', remote_head + ':' + path):
-                raise Stop('private remote shard verification failed')
+        self.require_publication(commit, self.fetch_master())
         return commit
 
     def flag_caller_shard(self, data):
@@ -1262,8 +1263,8 @@ class Retirement:
 
     def execute(self):
         self.private()  # No control send to an unverified destination.
-        if any(not os.access(self.shared / name, os.X_OK) for name in ('tmux-message.sh', 'agent-spawn.sh')):
-            raise Stop('shared sender/launcher missing or not executable')
+        if not os.access(self.shared / 'tmux-message.sh', os.X_OK):
+            raise Stop('shared sender missing or not executable')
         self.load_screen_helper()
         common = Path(self.git('rev-parse', '--git-common-dir'))
         if not common.is_absolute():
@@ -1423,32 +1424,27 @@ class Retirement:
                     raise Stop('canonical shard already exists with different content')
                 atomic_bytes(canonical, content)
                 self.state['shard'] = 'waiting/' + canonical.name
-                shard_commit = self.publish_locked([self.state['shard']], index=True)
+                shard_commit = self.publish_locked([self.state['shard']], index=True, snapshot=(data, content))
                 receipt = self.records / 'receipts' / (event + '.json')
                 receipt.parent.mkdir(mode=0o700, exist_ok=True)
                 save(receipt, {'event': event, 'shard': self.state['shard'], 'commit': shard_commit, 'author': data['author'], 'status': 'handoff-verified', 'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat()})
                 self.publish_locked(['receipts/' + receipt.name], index=True)
                 self.state['handoff_receipt'] = 'receipts/' + receipt.name
-                self.state['shard_hash'] = self.git('hash-object', '--no-filters', str(canonical))
                 self.persist()
                 self.audit('handoff-receipt', shard_path=self.state['shard'], receipt_path=self.state['handoff_receipt'])
-        # Reverify immutable handoff evidence before resumed exit or successor.
+        # Trust the publication named in the receipt, never a mutable local copy.
         with locked(self.common / 'retirement.lock'):
             self.private()
             remote_head = self.fetch_master()
-            if self.git('hash-object', '--no-filters', str(self.records / self.state['shard'])) != self.state['shard_hash']:
-                raise Stop('preserved shard changed after receipt')
-            try:
-                remote_shard = self.git('rev-parse', remote_head + ':' + self.state['shard'])
-            except Stop as error:
-                raise Stop('preserved shard changed after receipt') from error
-            if remote_shard != self.state['shard_hash']:
-                raise Stop('preserved shard changed after receipt')
             record = receipt_record(self.git('show', remote_head + ':' + self.state['handoff_receipt']))
             if record.get('event') != event or record.get('shard') != self.state['shard'] or not re.fullmatch(r'[0-9a-f]{40,64}', record.get('commit', '')):
                 raise Stop('private handoff receipt changed or missing')
             if record.get('status') not in ('handoff-verified', 'pending-exit', 'retired'):
                 raise Stop('private receipt does not establish handoff')
+            self.require_publication(record['commit'], remote_head)
+            entry = self.git('ls-tree', remote_head, '--', self.state['shard'])
+            if not entry.startswith('100644 blob '):
+                raise Stop('published shard missing from private master')
             evidence = run(['git', '-C', self.repo, 'rev-parse', '--verify', record['commit'] + ':' + self.state['shard']])
             if evidence.returncode:
                 raise Stop('private receipt commit lacks preserved shard path')
@@ -1463,19 +1459,6 @@ class Retirement:
             raise Stop('handoff verified; missing native session identity')
         exit_evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
                          'exit_notice_session': session_id}
-        if self.args.handoff and record['status'] == 'retired' and 'pane_anchor' in self.state:
-            self.pane_anchor()
-            if not self.exit_requested():
-                raise Stop('published retirement lacks a recorded exit request')
-            if self.state.get('verified_retirement') != exit_evidence:
-                raise Stop('published retirement lacks matching local exit verification')
-            if (self.state['status'] != record['status']
-                    or any(record.get(key) != value for key, value in exit_evidence.items())):
-                raise Stop('published retirement receipt lacks verified exit evidence')
-            self.state.pop('exit_pty', None)
-            self.persist()
-            self.finish_retirement(directory, event)
-            return
         if not self.state.get('exit'):
             if record['status'] == 'retired':
                 raise Stop('published retirement lacks a recorded exit request')
@@ -1512,7 +1495,6 @@ class Retirement:
         self.state['verified_retirement'] = exit_evidence
         self.persist()
         receipt = self.records / self.state['handoff_receipt']
-        record = receipt_record(receipt.read_text())
         record['status'] = 'retired'
         record.update(exit_evidence)
         record['verified_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -1521,34 +1503,6 @@ class Retirement:
         self.state.pop('exit_pty', None)  # The helper releases its PTY after publication.
         self.persist()
         self.audit('original-exit-confirmed', exit_confirmed=True, shard_path=self.state['shard'])
-        self.finish_retirement(directory, event)
-
-    def finish_retirement(self, directory, event):
-        if self.args.handoff:
-            if self.state.get('spawn'):
-                raise Stop('successor already attempted; inspect launcher receipt, never respawn')
-            remote_head = self.fetch_master()
-            if self.git('rev-parse', remote_head + ':' + self.state['shard']) != self.state['shard_hash']:
-                raise Stop('preserved shard changed on fresh origin/master before successor brief')
-            roles = Path(self.args.roles).expanduser().resolve()
-            brief = directory / (event + '-brief.txt')
-            preserved = self.git('show', self.state['shard_hash'], raw=True)
-            atomic_bytes(brief, ('Cold-start audit before action: reconstruct state from this shard and committed artifacts alone; file any protocol defect first. Establish identity and write your first durable record before acting.\n\n' + preserved + '\n\n' + roles.read_text()).encode())
-            self.state['spawn'] = {'status': 'attempting', 'brief': str(brief)}
-            self.persist()
-            self.audit('successor-attempt', agent=self.args.handoff[0], model=self.args.handoff[1])
-            try:
-                result = run([self.shared / 'agent-spawn.sh', self.state['identity']['session'] + ':successor-' + event[:12], self.args.handoff[0], self.state['identity']['directory'], '--model', self.args.handoff[1], '--prompt-file', brief], env=self.transport_env())
-            except subprocess.TimeoutExpired as error:
-                self.state['spawn'].update(status='unconfirmed', reason='launcher-timeout; inspect before retry')
-                self.persist()
-                self.audit('successor-timeout', status='unconfirmed')
-                raise Stop('successor timeout is unconfirmed; inspect before retry') from error
-            self.state['spawn']['status'] = 'delivered' if result.returncode == 0 else 'unconfirmed'
-            self.persist()
-            self.audit('successor-result', transport_exit=result.returncode, status=self.state['spawn']['status'])
-            if result.returncode:
-                raise Stop('successor launcher unconfirmed; inspect private brief and launcher pane before any retry')
         print(json.dumps({'status': 'retired', 'state': str(self.path), 'receipt': self.state['handoff_receipt']}))
 
     def record_pending(self):
@@ -1593,7 +1547,6 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--retire', action='store_true')
     modes.add_argument('--waiting', action='store_true')
-    modes.add_argument('--handoff', nargs=2, metavar=('AGENT', 'MODEL'))
     parser.add_argument('--resume')
     parser.add_argument('--attest-claude-footer', action='store_true',
                         help='on an ordinary retirement resume, corroborate an unfamiliar footer with the native final reply')
@@ -1603,9 +1556,8 @@ def main():
     parser.add_argument('--retry-deferred', choices=('offer', 'exit'))
     parser.add_argument('--wait', type=float, default=300)
     parser.add_argument('--poll', type=float, default=60)
-    parser.add_argument('--roles')
     args = parser.parse_args()
-    if args.attest_claude_footer and (not args.resume or args.handoff or args.waiting
+    if args.attest_claude_footer and (not args.resume or args.waiting
                                      or args.caller_shard or args.retry_deferred):
         parser.error('--attest-claude-footer requires an ordinary retirement resume without retry or caller substitution')
     if args.attest_single_harness_pane and not args.resume:
@@ -1614,17 +1566,11 @@ def main():
         config = load_config()
     except (OSError, ValueError) as error:
         parser.error('agent-skills config: ' + str(error))
-    if args.roles is None:
-        args.roles = config['doctrine']['roles_path']
     if (args.retry_deferred or args.caller_shard) and not args.resume:
         parser.error('caller shard and deferred retry require --resume')
     if not re.fullmatch(r'%[0-9]+', args.pane) or not 0 < args.wait <= 1800 or not 0 < args.poll <= 90:
         parser.error('stable %pane and wait in (0,1800] required')
-    if args.handoff and args.handoff[0] not in ('codex', 'claude'):
-        parser.error('published launcher supports explicit model selection for codex/claude only')
-    if args.handoff and (not args.handoff[1].strip() or not args.roles or not Path(args.roles).expanduser().is_file()):
-        parser.error('handoff needs model and readable ROLES.md')
-    args.mode = 'handoff:' + ':'.join(args.handoff) if args.handoff else ('waiting' if args.waiting else 'retire')
+    args.mode = 'waiting' if args.waiting else 'retire'
     try:
         retirement = Retirement(args, config=config)
     except (OSError, ValueError) as error:

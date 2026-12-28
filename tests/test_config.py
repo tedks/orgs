@@ -469,20 +469,15 @@ class ConfigTests(unittest.TestCase):
                 retirement.private()
                 self.assertEqual(checked.call_args.args[0][0:3], ['gh', 'repo', 'view'])
 
-    def test_retirement_roles_default_and_explicit_flag(self):
+    def test_retirement_ignores_legacy_roles_setting(self):
         spec = importlib.util.spec_from_file_location('retire_roles_test', ROOT / 'skills/retire-agent/scripts/retire.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        roles = self.root / 'roles.md'
-        roles.write_text('roles')
-        explicit = self.root / 'explicit.md'
-        explicit.write_text('explicit roles')
-        self.config.write_text('[doctrine]\nroles_path = ' + json.dumps(str(roles)) + '\n')
-        for suffix, expected in [([], roles), (['--roles', str(explicit)], explicit)]:
-            with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', ['retire', '%1', '--handoff', 'codex', 'fixture-model', *suffix]), patch.object(module, 'Retirement') as cls:
-                self.assertEqual(module.main(), 0)
-                self.assertEqual(cls.call_args.args[0].roles, str(expected))
-                cls.return_value.execute.assert_called_once()
+        self.config.write_text('[doctrine]\nroles_path = ' + json.dumps(str(self.root / 'missing.md')) + '\n')
+        with patch.dict(os.environ, self.env, clear=True), patch.object(sys, 'argv', ['retire', '%1']), patch.object(module, 'Retirement') as cls:
+            self.assertEqual(module.main(), 0)
+            self.assertFalse(hasattr(cls.call_args.args[0], 'roles'))
+            cls.return_value.execute.assert_called_once()
 
     def test_query_uses_configured_codex_binary(self):
         fallback = self.root / 'codex'

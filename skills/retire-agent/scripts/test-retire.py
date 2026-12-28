@@ -134,11 +134,7 @@ def shard_data(event, identity):
     return {'event': event, 'identity': identity, 'author': 'agent',
             'date': '2026-09-26', 'session_id': FIXTURE_SESSION, 'harness': identity['process']['agent'],
             'model': 'test-model', 'working_directory': identity['directory'], 'tmux_window': 'private-test:0',
-            'role': 'Utility', 'landed_work': 'none', 'lessons': 'Record receipts before exit.', 'provenance': 'fixture-agent',
-            'recovery': {'mission': 'Mission authorized', 'authorization': 'fixture caller', 'pauses': 'none',
-                         'worktree': identity['directory'], 'branch': 'master', 'heads': 'fixture seed',
-                         'tested_vs_merged': 'none', 'evidence': 'local records', 'limits': 'fixture only',
-                         'failures': 'none', 'open_decisions': [], 'outstanding_sends': 'none', 'next_action': 'read artifacts'},
+            'role': 'Utility', 'provenance': 'fixture-agent',
             'resources': []}
 
 
@@ -442,8 +438,8 @@ def terminal(directory, mode):
                                 pointer = Path(os.environ['HOME']) / '.claude/session-state' / ('current.' + str(os.getpid()))
                                 fields = pointer.read_text().split()
                                 pointer.write_text(data['session_id'] + ' ' + ' '.join(fields[1:]) + '\n')
-                            if mode != 'waiting-bad':
-                                data['waiting'] = {'decision': 'Choose scope', 'owner': 'Operator'}
+                            if mode == 'missing-role':
+                                del data['role']
                             if mode == 'resource':
                                 data['resources'] = [{'name': 'lease', 'status': 'pending'}]
                             if mode == 'path':
@@ -648,8 +644,6 @@ class Tests(unittest.TestCase):
         checker = self.directory / 'private-check'
         checker.write_text('#!/bin/sh\n[ "$1" = ' + shlex.quote(str(self.directory / 'remote.git')) + ' ]\n')
         checker.chmod(0o700)
-        self.roles = self.directory / 'ROLES.md'
-        self.roles.write_text('Common to every hat: first record before action.\n')
         config = self.directory / 'config.toml'
         config.write_text('projects_root = ' + json.dumps(str(self.directory / 'projects')) + '\n')
         dotfiles = self.directory / 'projects/dotfiles/master'
@@ -1214,9 +1208,9 @@ class Tests(unittest.TestCase):
         self.actor('wrong-shard-id')
         result = self.invoke()
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('native session binding differs', result.stderr)
+        self.assertIn('shard differs from offered native session ID', result.stderr)
         state = self.state()[1]
-        self.assertTrue(state.get('handoff_receipt'))
+        self.assertNotIn('handoff_receipt', state)
         self.assertNotIn('exit', state)
         self.assertNotIn('exit_notice', state)
         self.assertFalse((self.directory / 'exit-order.json').exists())
@@ -1306,7 +1300,7 @@ class Tests(unittest.TestCase):
         self.actor('claude-wrong-shard-id')
         result = self.invoke()
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('native session binding differs', result.stderr)
+        self.assertIn('shard differs from offered native session ID', result.stderr)
         self.assertNotIn('exit', self.state()[1])
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
@@ -1326,7 +1320,7 @@ class Tests(unittest.TestCase):
         self.assertIn('shard differs from offered native session ID', result.stderr)
         state = self.state()[1]
         self.assertEqual(state['native_session_id'], FIXTURE_SESSION)
-        self.assertTrue(state.get('handoff_receipt'))
+        self.assertNotIn('handoff_receipt', state)
         self.assertNotIn('exit', state)
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
@@ -2232,7 +2226,7 @@ class Tests(unittest.TestCase):
 
     def test_same_session_notice_cannot_retire_live_actor(self):
         self.actor('hold-notice')
-        result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        result = self.invoke('--retire')
         self.assertEqual(result.returncode, 2, result.stderr)
         state = self.state()[1]
         self.assertNotEqual(state['status'], 'retired')
@@ -2765,17 +2759,18 @@ class Tests(unittest.TestCase):
         self.assertTrue(offer.read_bytes().startswith((HERE.parent / 'references/offer.md').read_bytes()))
         self.assertEqual(self.observed()['pastes'], 1)
 
-    def test_waiting_requires_decision_owner(self):
-        self.actor('waiting-bad')
+    def test_waiting_keeps_decision_and_work_out_of_retirement(self):
+        self.actor()
         result = self.invoke('--waiting')
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('pending decision', result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         path, state = self.state()
-        shard = path.parent / (state['id'] + '.shard')
-        data = json.loads(shard.read_text())
-        data['waiting'] = {'decision': 'Human scope decision', 'owner': 'Operator'}
-        shard.write_text(json.dumps(data))
-        self.assertEqual(self.invoke('--waiting', '--resume', str(path)).returncode, 0)
+        offer = Path(state['offer']['payload']).read_text()
+        shard = json.loads(self.git('show', 'origin/master:' + state['shard']))
+        for field in ('recovery', 'landed_work', 'lessons', 'waiting.decision', 'waiting.owner'):
+            self.assertNotIn(field, offer)
+            self.assertNotIn(field.split('.')[0], shard)
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        self.assertFalse(list(path.parent.glob('*-brief.txt')))
 
     def test_resource_pending_blocks_exit(self):
         self.actor('resource')
@@ -2791,124 +2786,23 @@ class Tests(unittest.TestCase):
         self.assertIn('missing or unsafe unique shard', result.stderr)
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
-    def test_handoff_brief_model_after_exit(self):
-        self.actor()
-        result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        spawned = json.loads((self.directory / 'spawn.json').read_text())
-        self.assertIn('test-model', spawned['args'])
-        self.assertIn('Cold-start audit before action', spawned['brief'])
-        self.assertIn('Common to every hat', spawned['brief'])
-        self.assertIn('Mission authorized', spawned['brief'])
+    def test_legacy_launch_mode_stays_pending_without_input(self):
+        self.actor('decline')
+        self.invoke()
         path, state = self.state()
-        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
-        actions = [record['action'] for record in ledger]
-        self.assertLess(actions.index('original-exit-confirmed'), actions.index('successor-attempt'))
-        self.assertLess(actions.index('successor-attempt'), actions.index('successor-result'))
-        self.assertFalse(Path('/proc/' + str(state['identity']['process']['pid'])).exists())
-        self.assertEqual(self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path)).returncode, 2)
-
-    def published_retirement_before_successor(self):
-        self.actor()
-        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
-        before = "        self.audit('original-exit-confirmed', exit_confirmed=True,"
-        entry = self.instrument(before, '        raise Stop("fixture stopped after publication")\n' + before)
-        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            stopped = self.invoke(*handoff)
-        self.assertEqual(stopped.returncode, 2, stopped.stderr)
-        self.assertIn('fixture stopped after publication', stopped.stderr)
-        path, state = self.state()
-        self.assertNotIn('exit_pty', state)
-        self.assertFalse((self.directory / 'spawn.json').exists())
-        receipt = json.loads(self.git('show', 'origin/master:' + state['handoff_receipt']))
-        self.assertEqual(receipt['status'], 'retired')
-        return path, state, handoff
-
-    def test_published_retirement_resumes_successor_without_tty_hold(self):
-        path, state, handoff = self.published_retirement_before_successor()
-        self.assertEqual(state['verified_retirement']['exit_notice_session'], FIXTURE_SESSION)
-        resumed = self.invoke(*handoff, '--resume', str(path))
-        self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertTrue((self.directory / 'spawn.json').exists())
-        self.assertEqual(self.observed()['exit_enters'], 1)
-
-    def assert_successor_resume_pending(self, path, handoff, reason):
-        result = self.invoke(*handoff, '--resume', str(path))
+        state['mode'] = 'handoff:codex:model'
+        path.write_text(json.dumps(state))
+        before = self.observed()['pastes']
+        result = self.invoke('--resume', str(path))
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn(reason, result.stderr)
-        self.assertNotIn('spawn', self.state()[1])
+        self.assertIn('resume pane/mode differs', result.stderr)
+        self.assertEqual(self.observed()['pastes'], before)
+        self.assertEqual(json.loads(path.read_text()), state)
         self.assertFalse((self.directory / 'spawn.json').exists())
-        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
-        self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
-        self.assertEqual(self.observed()['exit_enters'], 1)
 
-    def publish_fixture_receipt(self, state, **changes):
-        editor = self.remote_editor()
-        relative = state['handoff_receipt']
-        target = editor / relative
-        data = json.loads(target.read_text())
-        data.update(changes)
-        target.write_text(json.dumps(data))
-        self.editor_git(editor, 'add', '--', relative)
-        self.editor_git(editor, 'commit', '-m', 'fixture receipt change')
-        self.editor_git(editor, 'push', 'origin', 'HEAD:master')
-
-    def test_legacy_retired_receipt_cannot_authorize_successor_with_live_wrapper(self):
-        self.actor(retain_dead=False)
-        handoff = ('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
-        self.assertEqual(self.invoke(*handoff).returncode, 2)
-        path, state = self.state()
-        root = state.pop('pane_anchor')['root']
-        holder = state.pop('exit_pty')['process']
-        self.assertIsNone(process_token(state['identity']['process']['pid']))
-        self.assertEqual(process_token(root['pid']), root)
-        self.assertEqual(self.command(*self.tmux, 'display-message', '-p', '-t', self.pane, '#{pane_dead}'), '0')
-        evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
-                    'exit_notice_session': FIXTURE_SESSION}
-        self.publish_fixture_receipt(state, status='retired', **evidence)
-        state['status'] = 'retired'
-        path.write_text(json.dumps(state))
-        self.wait_for(lambda: process_token(holder['pid']) != holder)
-        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
-        # An independently missing anchor must still force the legacy proof.
-        state['verified_retirement'] = evidence
-        path.write_text(json.dumps(state))
-        self.assert_successor_resume_pending(path, handoff, 'pending original process end and fresh same-session exit notice')
-
-    def test_remote_retired_receipt_without_local_verification_cannot_authorize_successor(self):
-        path, state, handoff = self.published_retirement_before_successor()
-        del state['verified_retirement']
-        path.write_text(json.dumps(state))
-        self.assert_successor_resume_pending(path, handoff, 'lacks matching local exit verification')
-
-    def test_remote_retired_receipt_without_local_exit_request_cannot_authorize_successor(self):
-        path, state, handoff = self.published_retirement_before_successor()
-        del state['exit']
-        path.write_text(json.dumps(state))
-        self.assert_successor_resume_pending(path, handoff, 'lacks a recorded exit request')
-
-    def test_successor_checkpoint_requires_matching_local_retired_status(self):
-        path, state, handoff = self.published_retirement_before_successor()
-        state['status'] = 'requesting'
-        path.write_text(json.dumps(state))
-        self.assert_successor_resume_pending(path, handoff, 'receipt lacks verified exit evidence')
-
-    def test_successor_checkpoint_requires_matching_published_receipt(self):
-        path, state, handoff = self.published_retirement_before_successor()
-        evidence = state['verified_retirement']
-        for change, reason in (
-                ({'exit_notice_session': OTHER_FIXTURE_SESSION}, 'receipt lacks verified exit evidence'),
-                ({'exit_notice_session': FIXTURE_SESSION, 'process_exit': 'unknown'}, 'receipt lacks verified exit evidence'),
-                ({**evidence, 'status': 'pending-exit'}, 'trustworthy pre-exit tty hold'),
-                ({**evidence, 'status': 'retired', 'event': '0' * 32}, 'private handoff receipt changed or missing')):
-            with self.subTest(change=change):
-                path.write_text(json.dumps(dict(state, status=change.get('status', 'retired'))))
-                self.publish_fixture_receipt(state, **change)
-                self.assert_successor_resume_pending(path, handoff, reason)
-
-    def test_no_successor_before_exit(self):
+    def test_live_process_blocks_retired_status(self):
         self.actor('hold')
-        result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        result = self.invoke('--retire')
         self.assertEqual(result.returncode, 2)
         self.assertTrue((self.directory / 'exit-order.json').exists())
         self.assertFalse((self.directory / 'spawn.json').exists())
@@ -2969,46 +2863,39 @@ class Tests(unittest.TestCase):
     def test_claude_composer_done_does_not_complete(self):
         self.assert_composer_marker_excluded('claude-composer')
 
-    def test_agy_and_missing_launcher_preflight(self):
+    def test_removed_launch_flags_rejected_before_any_input(self):
         self.actor()
-        self.assertEqual(self.invoke('--handoff', 'agy', 'model', '--roles', str(self.roles)).returncode, 2)
+        for args in [('--handoff', 'codex', 'model'), ('--roles', 'roles')]:
+            result = self.invoke(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn('unrecognized arguments', result.stderr)
         self.assertEqual(self.observed()['pastes'], 0)
-        (self.directory / 'shared' / 'scripts' / 'agent-spawn.sh').unlink()
-        self.assertEqual(self.invoke().returncode, 2)
-        self.assertEqual(self.observed()['pastes'], 0)
+        self.assertFalse((self.repo / '.git/retirements').exists())
 
-    def test_preserved_shard_mutation_blocks_resumed_exit(self):
+    def test_later_note_and_changed_stage_do_not_invalidate_publication(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        self.assertEqual(self.invoke().returncode, 2)
         path, state = self.state()
-        canonical = self.staged(state, state['shard'])
-        canonical.write_text(canonical.read_text() + ' ')
-        before = self.observed()['pastes']
-        result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path))
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('shard changed', result.stderr)
-        self.assertEqual(self.observed()['pastes'], before)
-        self.assertFalse((self.directory / 'spawn.json').exists())
-
-    def test_real_node_entrypoint_and_claude_successor_model(self):
-        self.actor('node-core', node=True)
-        result = self.invoke('--handoff', 'claude', 'opus', '--roles', str(self.roles))
+        self.staged(state, state['shard']).write_text('untrusted local copy')
+        editor = self.remote_editor()
+        target = editor / state['shard']
+        original = json.loads(target.read_text())
+        target.write_text(json.dumps(dict(original, note='later closeout')))
+        self.editor_git(editor, 'add', '--', state['shard'])
+        self.editor_git(editor, 'commit', '-m', 'later note')
+        self.editor_git(editor, 'push', 'origin', 'HEAD:master')
+        (self.directory / 'human-independent-exit').touch()
+        self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
+        result = self.invoke('--resume', str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
-        spawned = json.loads((self.directory / 'spawn.json').read_text())
-        self.assertIn('claude', spawned['args'])
-        self.assertIn('opus', spawned['args'])
+        self.assertEqual(json.loads(self.git('show', 'origin/master:' + state['shard']))['note'], 'later closeout')
 
-    def test_required_recovery_fields(self):
-        self.actor('waiting-bad')
-        self.invoke('--waiting')
-        path, state = self.state()
-        shard = path.parent / (state['id'] + '.shard')
-        data = json.loads(shard.read_text())
-        data['waiting'] = {'decision': 'Human decision', 'owner': 'Operator'}
-        del data['recovery']['heads']
-        shard.write_text(json.dumps(data))
-        self.assertIn('recovery requires heads', self.invoke('--waiting', '--resume', str(path)).stderr)
-        self.assertFalse((self.directory / 'exit-order.json').exists())
+    def test_real_node_entrypoint_needs_no_launcher(self):
+        self.actor('node-core', node=True)
+        (self.directory / 'shared' / 'scripts' / 'agent-spawn.sh').unlink()
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.directory / 'spawn.json').exists())
 
     def test_extra_native_core_is_not_collapsed(self):
         self.actor('extra-core', node=True)
@@ -3067,7 +2954,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_symlinked_publication_stage_stays_untouched_on_resume(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.assertEqual(self.invoke('--waiting').returncode, 2)
         path, state = self.state()
         stage = path.parent / (state['id'] + '.publication')
@@ -3082,7 +2969,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(sorted(item.name for item in outside.iterdir()), ['sentinel'])
 
     def test_nonobject_shard_is_controlled_failure(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.invoke('--waiting')
         path, state = self.state()
         shard = path.with_suffix('.shard')
@@ -3157,7 +3044,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(json.loads(self.git('show', 'origin/master:' + shards[0]))['session_id'], FIXTURE_SESSION)
         self.assertFalse((self.repo / 'waiting').exists())
 
-    def test_independent_exit_after_handoff_remains_pending(self):
+    def test_independent_exit_after_publication_remains_pending(self):
         self.actor()
         before = "        if not self.state.get('exit'):\n"
         after = ('        (self.repo.parent / "human-independent-exit").touch()\n'
@@ -3166,7 +3053,7 @@ class Tests(unittest.TestCase):
                  '            time.sleep(.02)\n' + before)
         entry = self.instrument(before, after)
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+            result = self.invoke('--retire')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('ended before exit request', result.stderr)
         self.assertEqual(self.observed()['pastes'], 1)
@@ -3174,7 +3061,7 @@ class Tests(unittest.TestCase):
         self.assertFalse((self.directory / 'spawn.json').exists())
         self.assertTrue(self.state()[1].get('handoff_receipt'))
 
-    def test_independent_exit_with_replacement_refuses_successor(self):
+    def test_independent_exit_leaves_replacement_untouched(self):
         self.actor()
         inner = 'exec -a codex ' + shlex.join([sys.executable, str(Path(__file__).resolve()), '--terminal', str(self.directory), 'done'])
         outer = fixture_command(self.directory, inner)
@@ -3195,7 +3082,7 @@ class Tests(unittest.TestCase):
                  '            raise Stop("fixture replacement did not become ready")\n' + before)
         entry = self.instrument(before, after)
         with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+            result = self.invoke('--retire')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('ended before exit request', result.stderr)
         self.assertFalse((self.directory / 'spawn.json').exists())
@@ -3308,7 +3195,7 @@ class Tests(unittest.TestCase):
         before = '        return data, content\n'
         after = ('        (self.repo.parent / "validated-snapshot").write_bytes(content)\n'
                  '        changed = json.loads(content)\n'
-                 '        changed["recovery"]["mission"] = "UNVALIDATED CHANGED MISSION"\n'
+                 '        changed["role"] = "UNVALIDATED CHANGED MISSION"\n'
                  '        outside = self.repo.parent / "swapped-source"\n'
                  '        outside.write_text(json.dumps(changed))\n'
                  '        path.unlink()\n'
@@ -3324,7 +3211,7 @@ class Tests(unittest.TestCase):
 
     def test_wrapper_exit_waits_for_lingering_core(self):
         self.actor('linger-core', node=True)
-        result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles))
+        result = self.invoke('--retire')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('pending original process end', result.stderr)
         path, state = self.state()
@@ -3337,16 +3224,16 @@ class Tests(unittest.TestCase):
         self.assertEqual(process_token(core['pid']), {key: core[key] for key in ('pid', 'start', 'boot')})
         os.kill(core['pid'], signal.SIGTERM)  # exact test-owned lingering core
         time.sleep(.05)
-        result = self.invoke('--handoff', 'codex', 'test-model', '--roles', str(self.roles), '--resume', str(path))
+        result = self.invoke('--retire', '--resume', str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.directory / 'spawn.json').exists())
+        self.assertFalse((self.directory / 'spawn.json').exists())
 
     def test_resume_uses_pinned_socket(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.invoke('--waiting')
         path, state = self.state()
         data = json.loads(path.with_suffix('.shard').read_text())
-        data['waiting'] = {'decision': 'scope', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         path.with_suffix('.shard').write_text(json.dumps(data))
         self.env['SPAWN_TMUX_LABEL'] = 'different-' + uuid.uuid4().hex
         self.env.pop('TMUX', None)
@@ -3356,13 +3243,13 @@ class Tests(unittest.TestCase):
 
     def test_socket_failure_is_not_pane_disappearance(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         (self.directory / 'human-independent-exit').touch()
         self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         state['socket'] = str(self.directory / 'missing-socket')
         path.write_text(json.dumps(state))
-        result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+        result = self.invoke('--retire', '--resume', str(path))
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('command failed: tmux', result.stderr)
         self.assertFalse((self.directory / 'spawn.json').exists())
@@ -3433,12 +3320,12 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.observed()['pastes'], 0)
 
     def test_saved_done_survives_cleared_screen(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.invoke('--waiting')
         path, state = self.state()
         self.assertEqual(state['disposition'], 'DONE')
         data = json.loads(path.with_suffix('.shard').read_text())
-        data['waiting'] = {'decision': 'scope', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         path.with_suffix('.shard').write_text(json.dumps(data))
         (self.directory / 'human-cleared-history').touch()
         self.wait_for(lambda: 'RETIRE-DONE' not in self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
@@ -3508,23 +3395,6 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.observed()['pastes'], 0)
         self.assertIn('sender-timeout', path.with_suffix('.jsonl').read_text())
 
-    def test_launcher_timeout_is_unconfirmed_and_not_repeated(self):
-        self.actor()
-        before = '    return subprocess.run([str(x) for x in args], text=True, capture_output=True,\n'
-        after = ('    if str(args[0]).endswith("agent-spawn.sh"):\n'
-                 '        raise subprocess.TimeoutExpired(args, 45)\n' + before)
-        entry = self.instrument(before, after)
-        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('timeout is unconfirmed', result.stderr)
-        path, state = self.state()
-        self.assertEqual(state['spawn']['status'], 'unconfirmed')
-        self.assertFalse((self.directory / 'spawn.json').exists())
-        self.assertEqual(self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path)).returncode, 2)
-        self.assertFalse((self.directory / 'spawn.json').exists())
-        self.assertIn('successor-timeout', path.with_suffix('.jsonl').read_text())
-
     def test_claude_ghost_literal_exit_real_terminal(self):
         self.actor('claude-ghost')
         result = self.invoke()
@@ -3536,36 +3406,43 @@ class Tests(unittest.TestCase):
         self.assertEqual(observed['enters'], 2)
         self.assertEqual(self.state()[1]['exit']['transport'], 'literal')
 
-    def test_handoff_brief_reads_verified_blob(self):
-        self.actor()
-        before = "            brief = directory / (event + '-brief.txt')\n"
-        after = ('            (self.records / self.state["shard"]).write_text("UNVERIFIED LOCAL TEXT")\n' + before)
-        entry = self.instrument(before, after)
-        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        brief = json.loads((self.directory / 'spawn.json').read_text())['brief']
-        self.assertIn('Mission authorized', brief)
-        self.assertNotIn('UNVERIFIED LOCAL TEXT', brief)
-
-    def test_handoff_refetches_before_successor_brief(self):
-        self.actor()
-        before = "        if self.args.handoff:\n"
-        after = (before + '            editor = Path(' + repr(str(self.directory / 'remote-editor')) + ')\n'
-                 '            subprocess.run(["git", "clone", str(self.repo / "../remote.git"), str(editor)], check=True, capture_output=True)\n'
-                 '            subprocess.run(["git", "-C", str(editor), "config", "user.email", "test@example.invalid"], check=True)\n'
-                 '            subprocess.run(["git", "-C", str(editor), "config", "user.name", "Test"], check=True)\n'
-                 '            target = editor / self.state["shard"]\n'
-                 '            target.write_text(target.read_text().replace("Mission authorized", "CORRUPTED REMOTE"))\n'
-                 '            subprocess.run(["git", "-C", str(editor), "add", str(target)], check=True)\n'
-                 '            subprocess.run(["git", "-C", str(editor), "commit", "-m", "tamper"], check=True, capture_output=True)\n'
-                 '            subprocess.run(["git", "-C", str(editor), "push"], check=True, capture_output=True)\n')
-        entry = self.instrument(before, after)
-        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+    def test_unreachable_publication_blocks_exit(self):
+        self.actor('hold')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        editor = self.remote_editor()
+        # Keep the same tree and receipt, but leave the publication out of master history.
+        self.editor_git(editor, 'checkout', '--orphan', 'replacement')
+        self.editor_git(editor, 'commit', '-m', 'unrelated history')
+        self.editor_git(editor, 'push', '--force', 'origin', 'HEAD:master')
+        before = self.observed()['pastes']
+        result = self.invoke('--resume', str(path))
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('changed on fresh origin/master', result.stderr)
-        self.assertFalse((self.directory / 'spawn.json').exists())
+        self.assertIn('publication commit missing from private master', result.stderr)
+        self.assertEqual(self.observed()['pastes'], before)
+
+    def test_replaced_staging_file_cannot_be_pushed(self):
+        self.actor()
+        before = "                self.state['shard'] = 'waiting/' + canonical.name"
+        after = before + "\n                canonical.write_bytes(content + b' ')"
+        entry = self.instrument(before, after)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('publication tree differs from validated blob', result.stderr)
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+        self.assertEqual(self.git('ls-tree', 'origin/master', '--', 'waiting'), '')
+
+    def test_successful_helper_must_return_a_published_commit(self):
+        self.actor()
+        before = '        commit = result.stdout.strip()'
+        after = '        commit = "0" * 40'
+        entry = self.instrument(before, after)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('publication commit missing from private master', result.stderr)
+        self.assertEqual(self.observed()['pastes'], 0)
 
     def test_pending_fifo_swap_never_blocks(self):
         self.actor()
@@ -3582,12 +3459,12 @@ class Tests(unittest.TestCase):
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
     def test_foreign_adjacent_temp_preserved(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.invoke('--waiting')
         path, state = self.state()
         shard = path.with_suffix('.shard')
         data = json.loads(shard.read_text())
-        data['waiting'] = {'decision': 'fixture decision', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         shard.write_text(json.dumps(data))
         foreign = self.staged(state, 'receipts/' + state['id'] + '.tmp')
         foreign.write_text('foreign unfinished data')
@@ -3664,9 +3541,9 @@ class Tests(unittest.TestCase):
                       patch.object(module.os, 'readlink', return_value=desktop)):
                     self.assertEqual([actor['pid'] for actor in observer.actors(100)], [100, 102])
 
-    def test_remote_requested_receipt_cannot_authorize_successor(self):
+    def test_remote_requested_receipt_cannot_authorize_exit(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         receipt = self.staged(state, state['handoff_receipt'])
         data = json.loads(receipt.read_text())
@@ -3682,7 +3559,7 @@ class Tests(unittest.TestCase):
         self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         tampered = self.git('show', 'origin/master:' + state['handoff_receipt'])
         for _ in range(2):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+            result = self.invoke('--retire', '--resume', str(path))
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn('does not establish handoff', result.stderr)
             self.assertFalse((self.directory / 'spawn.json').exists())
@@ -3691,7 +3568,7 @@ class Tests(unittest.TestCase):
 
     def test_stale_tracking_ref_cannot_authorize_exit_after_remote_removal(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         editor = self.remote_editor()
         self.editor_git(editor, 'rm', state['shard'])
@@ -3701,18 +3578,18 @@ class Tests(unittest.TestCase):
                  '+refs/heads/other:refs/remotes/origin/other')
         (self.directory / 'human-independent-exit').touch()
         self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
-        result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+        result = self.invoke('--retire', '--resume', str(path))
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn('preserved shard changed after receipt', result.stderr)
+        self.assertIn('published shard missing from private master', result.stderr)
         self.assertFalse((self.directory / 'spawn.json').exists())
 
-    def test_dirty_shared_attributes_do_not_change_remote_byte_verification(self):
-        self.actor('waiting-bad')
+    def test_dirty_shared_attributes_do_not_change_published_bytes(self):
+        self.actor('missing-role')
         self.assertEqual(self.invoke('--waiting').returncode, 2)
         path, _ = self.state()
         shard = path.with_suffix('.shard')
         data = json.loads(shard.read_text())
-        data['waiting'] = {'decision': 'Choose scope', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         source = (json.dumps(data, indent=2) + '\n').replace('\n', '\r\n').encode()
         shard.write_bytes(source)
         (self.repo / '.gitattributes').write_text('waiting/*.md text eol=lf\n')
@@ -3729,12 +3606,12 @@ class Tests(unittest.TestCase):
         self.git('add', '.gitattributes')
         self.git('commit', '-m', 'remote shard attributes')
         self.git('push')
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.assertEqual(self.invoke('--waiting').returncode, 2)
         path, _ = self.state()
         shard = path.with_suffix('.shard')
         data = json.loads(shard.read_text())
-        data['waiting'] = {'decision': 'Choose scope', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         source = (json.dumps(data, indent=2) + '\n').replace('\n', '\r\n').encode()
         shard.write_bytes(source)
         result = self.invoke('--waiting', '--resume', str(path))
@@ -3745,11 +3622,11 @@ class Tests(unittest.TestCase):
         self.assertEqual(remote_bytes, source)
 
     def test_resume_rereads_state_after_event_lock(self):
-        self.actor('waiting-bad')
+        self.actor('missing-role')
         self.invoke('--waiting')
         path, state = self.state()
         data = json.loads(path.with_suffix('.shard').read_text())
-        data['waiting'] = {'decision': 'scope', 'owner': 'Operator'}
+        data['role'] = 'Utility'
         path.with_suffix('.shard').write_text(json.dumps(data))
         before = "        self.event_lock = (directory / (self.state['id'] + '.lock')).open('a')\n"
         after = ('        if self.args.resume:\n'
@@ -3764,7 +3641,7 @@ class Tests(unittest.TestCase):
 
     def test_remote_bad_commit_receipt_never_self_heals(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         receipt = self.staged(state, state['handoff_receipt'])
         data = json.loads(receipt.read_text())
@@ -3780,7 +3657,7 @@ class Tests(unittest.TestCase):
         self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         tampered = self.git('show', 'origin/master:' + state['handoff_receipt'])
         for _ in range(2):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+            result = self.invoke('--retire', '--resume', str(path))
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn('private receipt commit lacks preserved shard path', result.stderr)
             self.assertFalse((self.directory / 'spawn.json').exists())
@@ -4533,7 +4410,7 @@ class Tests(unittest.TestCase):
 
     def test_wrong_blob_receipt_never_self_heals(self):
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         editor = self.remote_editor()
         canonical = editor / state['shard']
@@ -4556,7 +4433,7 @@ class Tests(unittest.TestCase):
         self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
         tampered = self.git('show', 'origin/master:' + state['handoff_receipt'])
         for _ in range(2):
-            result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+            result = self.invoke('--retire', '--resume', str(path))
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn('private receipt commit contains different shard bytes', result.stderr)
             self.assertFalse((self.directory / 'spawn.json').exists())
@@ -4576,7 +4453,7 @@ class Tests(unittest.TestCase):
         self.git('commit', '-m', 'fixture other owned record')
         self.git('push')
         self.actor('hold')
-        self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles))
+        self.invoke('--retire')
         path, state = self.state()
         remote_index = self.git('show', 'origin/master:waiting/INDEX.md')
         self.assertIn('[other.md]', remote_index)
@@ -4590,7 +4467,7 @@ class Tests(unittest.TestCase):
             self.editor_git(editor, 'commit', '-m', 'malformed other receipt')
             self.editor_git(editor, 'push', 'origin', 'HEAD:master')
             for _ in range(2):
-                result = self.invoke('--handoff', 'codex', 'model', '--roles', str(self.roles), '--resume', str(path))
+                result = self.invoke('--retire', '--resume', str(path))
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn('malformed retirement receipt', result.stderr)
                 self.assertEqual(remote_receipt.read_text(), malformed)

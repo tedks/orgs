@@ -8,11 +8,12 @@ message=
 index_builder=
 session_id=
 event_id=
+expected_blob=
 allow_path=0
 paths=()
 while (($#)); do
     case $1 in
-        --repo|--source-root|--build-index|--session-id|--event-id|-m)
+        --repo|--source-root|--build-index|--session-id|--event-id|--expected-blob|-m)
             (($# >= 2)) || { echo "missing value for $1" >&2; exit 2; }
             case $1 in
                 --repo) repo=$2 ;;
@@ -20,6 +21,7 @@ while (($#)); do
                 --build-index) index_builder=$2 ;;
                 --session-id) session_id=$2 ;;
                 --event-id) event_id=$2 ;;
+                --expected-blob) expected_blob=$2 ;;
                 -m) message=$2 ;;
             esac
             shift 2 ;;
@@ -33,6 +35,10 @@ done
     echo 'usage: offduty-push.sh --repo REPO [--source-root DIR] [--allow-path] FILE... -m MESSAGE' >&2
     exit 2
 }
+if [[ -n $expected_blob && ( ${#paths[@]} != 1 || ! $expected_blob =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ) ]]; then
+    echo 'expected blob requires one file and a full object ID' >&2
+    exit 2
+fi
 [[ -n $source_root ]] || source_root=$repo
 [[ -z $index_builder || -x $index_builder ]] || { echo 'index builder unavailable' >&2; exit 2; }
 [[ -z $session_id && -z $event_id || -n $index_builder && -n $session_id && -n $event_id ]] || {
@@ -102,12 +108,18 @@ for attempt in 1 2 3; do
         [[ ! -x $source_root/$path ]] || mode=100755
         git -C "$worktree" update-index --add --cacheinfo "$mode" "$oid" "$path"
     done
-    if git -C "$worktree" diff --cached --quiet; then
+    if ! git -C "$worktree" diff --cached --quiet; then
+        git -C "$worktree" commit --quiet -m "$message"
+    fi
+    commit=$(git -C "$worktree" rev-parse HEAD)
+    if [[ -n $expected_blob && $(git -C "$worktree" rev-parse --verify "$commit:${paths[0]}") != "$expected_blob" ]]; then
+        echo 'publication tree differs from validated blob' >&2
+        exit 1
+    fi
+    if [[ $commit == "$base" ]]; then
         printf '%s\n' "$base"
         exit 0
     fi
-    git -C "$worktree" commit --quiet -m "$message"
-    commit=$(git -C "$worktree" rev-parse HEAD)
     if git -C "$worktree" push --quiet origin HEAD:master; then
         printf '%s\n' "$commit"
         exit 0

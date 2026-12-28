@@ -103,6 +103,21 @@ class PushTests(unittest.TestCase):
         self.assertNotEqual(result.stdout.strip(), old_head)
         self.assertEqual(self.git('--git-dir', self.remote, 'show', 'master:waiting/agent.md'), 'preserved bytes')
 
+    def test_expected_blob_checked_before_push_and_noop(self):
+        path = 'waiting/agent.md'
+        (self.source / 'waiting').mkdir()
+        (self.source / path).write_text('validated')
+        oid = self.git('-C', self.shared, 'hash-object', '--no-filters', self.source / path)
+        first = self.publish(path, extra=('--expected-blob', oid))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for change in (False, True):
+            if change:
+                (self.source / path).write_text('different')
+            result = self.publish(path, extra=('--expected-blob', '0' * 40))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('differs from validated blob', result.stderr)
+            self.assertEqual(self.git('--git-dir', self.remote, 'rev-parse', 'master'), first.stdout.strip())
+
     def test_idempotent_publication_returns_remote_head(self):
         (self.source / 'waiting').mkdir()
         (self.source / 'waiting' / 'agent.md').write_text('same bytes\n')
