@@ -14,6 +14,10 @@ deliberate caller continuation. The offer quotes
 Use `RETIRE-STAY-<event>` to publish and keep the session open. If no
 shard was left, use the existing caller continuation. The controller
 preserves the publication receipt and returns pending without exit input.
+If publication was interrupted and the offer was ambiguous or the Codex
+footer needed a native witness, the agent must repeat `RETIRE-STAY-<event>`
+if that reply is no longer current. Resume the same event without resending
+the offer. Wait for publication before requesting exit.
 Before leaving later, release or transfer anything acquired since publication
 and record receipts in the owner's record. Reply only `RETIRE-EXIT-<event>`.
 The controller resumes
