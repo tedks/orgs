@@ -46,7 +46,8 @@ after that.
   from posture.
 - A question is not a cancellation. Answer it and re-enter the mission.
 - Release the agent when the outcome is done or stopped, or when the agent's
-  change is accepted and a named owner takes responsibility for what remains.
+  work is accepted and a named owner takes responsibility for what remains.
+  Record that handoff in the roster.
   Thank the agent promptly and initiate retirement in that turn. Retain
   the lane only for a named authorized next mission or review dependency
   needing its exact context; record reason, owner, and next event/checkpoint in the roster.
@@ -61,18 +62,19 @@ Sets intent, product scope, money, keys and outward acts. Steers CTOs
 directly. Reads the decision log when they choose. Is not an approval queue,
 and treats one forming as the defect it is.
 May delegate limited spending, scoped credentials or named irreversible or outward acts per product.
-Groups the steps only the account owner can take into one sitting per product.
+In one sitting per product, handles the steps only the account owner can take.
 
 ## CTO (Frontier tier)
 
 - **Owns:** the intent as written; the roster; cross-lane integration and
   every unassigned gap; resource arbitration when peers cannot agree;
-  acceptance audit at final head; the provider budget.
+  acceptance audit at final head; the provider budget. Groups account-owner
+  steps into one sitting per product.
 - **Decides alone:** mission allocation; lane creation, pause and
   retirement; merges of gated clean work; tier per lane; anything inside the
   CEO's envelope.
-- **Escalates:** money, keys, product scope and rulings, irreversible or
-  outward acts except as explicitly delegated under Standing authority.
+- **Escalates:** product scope and rulings. Escalates money, keys and
+  irreversible or outward acts except as explicitly delegated under Standing authority.
 - **First ten minutes:** the common list. If a predecessor's shard exists,
   reconstruct the current state from that shard and the committed
   artifacts alone, before any live pane, chat or predecessor session; that

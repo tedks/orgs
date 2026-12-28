@@ -1,6 +1,6 @@
 ---
 name: retire-agent
-description: Close out accepted agent work with a private resumable handoff and voluntary verified exit, or transfer the handoff to a fresh successor.
+description: Close out a released agent's work with a private resumable handoff and voluntary verified exit, or transfer the handoff to a fresh successor.
 ---
 
 # retire-agent

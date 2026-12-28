@@ -87,17 +87,19 @@ A question is not a cancellation. When a standup, a status request, an
 assessment or a side question arrives while you hold an authorized mission,
 answer it and re-enter the mission. Continue until the named authority
 explicitly pauses the mission, a package stop condition trips, the outcome
-is done or stopped, or a named owner takes over what remains. An explicit
-pause is absolute and outlives whatever caused it (a quota reset, a reviewer returning, a
+is done or stopped, or your work is accepted and a named owner takes
+responsibility for what remains. An explicit pause is absolute and outlives
+whatever caused it (a quota reset, a reviewer returning, a
 peer finishing) until the same authority lifts it.
 
 The outcome is done when its intended user is using it, it keeps working
 without the session that built it, and nothing about it lives only in a
 session. If the owner stops the outcome, they record why. A recorded stop
 ends the outcome without counting as success. The controller releases the
-agent when the outcome is done or stopped, or when the agent's change is
+agent when the outcome is done or stopped, or when the agent's work is
 accepted and a named owner takes responsibility for what remains.
-It thanks the agent promptly and starts retirement in the same turn,
+Record that handoff in the roster.
+The controller thanks the agent promptly and starts retirement in the same turn,
 independently of merge or retirement-tool success.
 A named next authorized mission or a review dependency
 that needs this exact context may retain the lane instead. Record the concrete
@@ -332,9 +334,10 @@ agent may pursue its own interests then without holding project leases or
 acting on a transferred package.
 
 The controller releases the agent when the outcome is done or stopped,
-or when the agent's change is accepted and a named owner takes responsibility
-for what remains. At release, send personal thanks promptly, then initiate
-the retirement offer and private recovery workflow in the same turn.
+or when the agent's work is accepted and a named owner takes responsibility
+for what remains. Record that handoff in the roster. At release, send
+personal thanks promptly, then initiate the retirement offer and private
+recovery workflow in the same turn.
 Thanks are separate from operational
 instructions and do not wait for a merge, shard push, or tool repair. The
 controller owns any blocked closeout through verified collection; a failed
@@ -508,9 +511,9 @@ The distilled form, packed verbatim into every role prompt:
 > nothing about it lives only in a session. If the owner stops the outcome,
 > they record why. A recorded stop ends the outcome without counting as
 > success. Release the agent when the outcome is done or stopped, or when
-> the agent's change is accepted and a named owner takes responsibility
-> for what remains. At release, thank the
-> agent promptly and initiate retirement in the same turn unless a named
+> the agent's work is accepted and a named owner takes responsibility
+> for what remains. Record that handoff in the roster. At release, thank
+> the agent promptly and initiate retirement in the same turn unless a named
 > authorized next mission or review dependency needs its exact context.
 > Record the owner and next checkpoint for a retained lane.
 > Dispatch named leads, implementers and requested audit lanes through
@@ -577,8 +580,9 @@ The distilled form, packed verbatim into every role prompt:
 > public remote.
 > A question is not a cancellation. Answer and re-enter the mission.
 > Continue until the named authority explicitly pauses the mission, a stop
-> condition trips, the outcome is done or stopped, or a named owner takes
-> over what remains. A pause outlives quota resets. At release,
+> condition trips, the outcome is done or stopped, or your work is accepted
+> and a named owner takes responsibility for what remains. A pause outlives
+> quota resets. At release,
 > thank the agent promptly and initiate retirement in the same turn; retain
 > the lane only for a named authorized next assignment or review dependency
 > needing its context, with owner and next checkpoint recorded. A procedure

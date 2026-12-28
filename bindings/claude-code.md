@@ -63,7 +63,8 @@ revokes a pause.
 When the coordinator's own tokens are the scarce resource, the binding tightens:
 
 Release the agent when the outcome is done or stopped, or when the agent's
-change is accepted and a named owner takes responsibility for what remains.
+work is accepted and a named owner takes responsibility for what remains.
+Record that handoff in the roster.
 At release, thank the agent personally and initiate retirement in the same
 controller turn. Retain a lane only for a named
 authorized next mission or review dependency needing its exact context;
