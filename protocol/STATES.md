@@ -132,7 +132,7 @@ work paused. Retirement changes neither package acceptance nor authority.
 |---|---|---|---|
 | ACTIVE | HANDOFF_PENDING | coordinator | assignment ended under the release rule or explicit pause or stop, any remaining responsibility recorded, private shard written |
 | HANDOFF_PENDING | WAITING_LIST | coordinator | successful per-session shard push to the approved private remote after releasing or transferring resources with receipts |
-| WAITING_LIST | EXIT_READY | coordinator, from agent's request | agent explicitly chooses to leave and asks for exit; controller confirms the publication commit is reachable from the approved private remote’s freshly fetched master |
+| WAITING_LIST | EXIT_READY | coordinator, from agent's request | agent explicitly chooses to leave and asks for exit; controller confirms the publication commit is reachable from the approved private remote's freshly fetched master and the waiting entry still exists |
 | EXIT_READY | RETIRED | coordinator | exit confirmed; owned resources released with receipts; active roster/cadence updated |
 
 A successful push to the approved private remote places the session on the

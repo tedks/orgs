@@ -107,7 +107,9 @@ def checked(args, strip=True):
 
 
 def save(path, value):
-    atomic_bytes(path, (json.dumps(value, indent=2) + '\n').encode())
+    content = (json.dumps(value, indent=2) + '\n').encode()
+    atomic_bytes(path, content)
+    return content
 
 
 def atomic_bytes(path, content):
@@ -628,7 +630,8 @@ class Retirement:
         self.state[phase] = {'status': 'attempting', 'payload': str(payload_path)}
         if phase == 'offer':
             encoded = payload.encode()
-            self.state[phase].update(payload_bytes=len(encoded), payload_sha256=hashlib.sha256(encoded).hexdigest())
+            self.state[phase].update(payload_bytes=len(encoded), payload_sha256=hashlib.sha256(encoded).hexdigest(),
+                                     marker_requests_exit=True)
         self.persist()  # A crash from here is ambiguous, never a resend.
         self.audit('send-attempt', phase=phase)
         control = []
@@ -686,11 +689,12 @@ class Retirement:
             return f'Thank you for your work. Every agent at every tier is offered retirement and off-duty time. {instruction} Off-duty is not permission for product work.' + waiting
         instruction = (f'Event {event}. Stop product work. Read {protocol} and write {shard} using its '
                        f'complete JSON schema, event {event}, identity {json.dumps(self.state["identity"])}.{binding}'
-                       f' Record the session and resource receipts only.{resources} Do not exit. '
-                       f'After writing your shard, your ENTIRE final reply must be RETIRE-DONE-{event}, '
-                       f'with no preface, suffix or extra lines. You may decline; your ENTIRE final reply '
-                       f'must then be RETIRE-DECLINED-{event}, with no extra text, and the caller will '
-                       'record the session with honest attribution.')
+                       f' Record the session and resource receipts only.{resources} '
+                       'Do not exit yourself. Each marker below asks the controller to send exit after '
+                       'publication. If you want to keep this session open, say so without a marker. '
+                       f'To request exit after writing your shard, reply only RETIRE-DONE-{event}. '
+                       'To decline writing the shard and request exit after the caller records the session '
+                       f'with honest attribution, reply only RETIRE-DECLINED-{event}. Use no extra text.')
         offer = (Path(__file__).resolve().parents[1] / 'references' / 'offer.md').read_bytes().decode('utf-8')
         return offer + '\n' + instruction
 
@@ -723,7 +727,7 @@ class Retirement:
             raise Stop('preserved ambiguous offer payload does not match pinned event')
         self.verify_identity()
         if legacy:
-            attempt.update(payload_bytes=size, payload_sha256=digest)
+            attempt.update(payload_bytes=size, payload_sha256=digest, marker_requests_exit=False)
             self.persist()  # Only the exact previous-version offer can be upgraded.
         self.audit('ambiguous-offer-observe-only', phase='offer', status='ambiguous')
 
@@ -1063,40 +1067,30 @@ class Retirement:
             raise Stop('resources require release receipts or named transfer owners')
         return data, content
 
-    def publish(self, paths, index=False):
+    def publish_receipt(self, receipt, content, session_id=None):
         with locked(self.common / 'retirement.lock'):
-            return self.publish_locked(paths, index)
+            self.publish_locked('receipts/' + receipt.name, content, session_id)
 
-    def publish_locked(self, paths, index=False, snapshot=None):
+    def publish_locked(self, path, content, session_id=None):
         self.private()
+        # Bind the publication tree to the validated snapshot, not a later read.
+        blob = subprocess.run(['git', '-C', self.repo, 'hash-object', '--stdin'],
+                              input=content, capture_output=True, timeout=45)
+        if blob.returncode:
+            raise Stop('cannot identify validated publication blob')
+        oid = blob.stdout.decode('ascii').strip()
         helper = Path(__file__).resolve().parents[2] / '_shared/offduty-push.sh'
-        command = [helper, '--repo', self.repo, '--source-root', self.records]
-        if index:
-            command += ['--build-index', Path(__file__).with_name('build-index.py')]
-            relative = self.state.get('shard')
-            if not isinstance(relative, str) or not relative.startswith('waiting/') or '..' in Path(relative).parts:
-                raise Stop('staged shard unavailable for index publication')
-            if snapshot is not None:
-                # Pin the validated bytes, even if the local staging file changes.
-                shard, content = snapshot
-                blob = subprocess.run(['git', '-C', self.repo, 'hash-object', '--stdin'],
-                                      input=content, capture_output=True, timeout=45)
-                if blob.returncode or paths != [relative]:
-                    raise Stop('cannot identify validated publication blob')
-                self.state['shard_hash'] = blob.stdout.decode('ascii').strip()
-                command += ['--expected-blob', self.state['shard_hash']]
-            else:
-                shard = object_record(self.git('show', self.state['shard_hash'], raw=True), 'published shard')
-            if not isinstance(shard.get('session_id'), str):
-                raise Stop('staged shard has no session identity')
-            command += ['--session-id', shard['session_id'], '--event-id', self.state['id']]
-        command += [*paths, '-m', 'Preserve retirement ' + self.state['id']]
+        command = [helper, '--repo', self.repo, '--source-root', self.records, '--expected-blob', oid]
+        if session_id is not None:
+            command += ['--build-index', Path(__file__).with_name('build-index.py'),
+                        '--session-id', session_id, '--event-id', self.state['id']]
+        command += [path, '-m', 'Preserve retirement ' + self.state['id']]
         result = run(command)
         if result.returncode or not re.fullmatch(r'[0-9a-f]{40,64}', result.stdout.strip()):
             raise Stop('private publication failed: ' + result.stderr.strip()[-500:])
         commit = result.stdout.strip()
         self.require_publication(commit, self.fetch_master())
-        return commit
+        return commit, oid
 
     def flag_caller_shard(self, data):
         if self.state.get('caller_issue_synced'):
@@ -1250,7 +1244,13 @@ class Retirement:
         state = state_record(self.path.read_text())
         if not re.fullmatch(r'[0-9a-f]{32}', state['id']) or self.path.stem != state['id']:
             raise Stop('invalid retirement event identity')
-        if state['pane'] != self.args.pane or state['mode'] != self.args.mode:
+        self.state = state
+        # An old launch transaction may only finish observing a prior exit.
+        observing = (self.args.mode == 'retire' and re.fullmatch(r'handoff:(codex|claude):.+', state['mode'])
+                     and state.get('handoff_receipt') and self.exit_requested()
+                     and not getattr(self.args, 'retry_deferred', None)
+                     and not getattr(self.args, 'caller_shard', False) and not state.get('spawn'))
+        if state['pane'] != self.args.pane or (state['mode'] != self.args.mode and not observing):
             raise Stop('resume pane/mode differs')
         if state.get('shard') and not re.fullmatch(r'waiting/[\w.-]+\.md', state['shard']):
             raise Stop('invalid preserved shard path')
@@ -1258,7 +1258,6 @@ class Retirement:
             raise Stop('invalid preserved receipt path')
         if state.get('handoff_receipt') and (not state.get('shard') or not re.fullmatch(r'[0-9a-f]{40,64}', state.get('shard_hash', ''))):
             raise Stop('malformed retirement handoff evidence')
-        self.state = state
         self.tmux = ['tmux', '-S', state['socket']]
 
     def execute(self):
@@ -1332,13 +1331,15 @@ class Retirement:
         receipt.parent.mkdir(mode=0o700, exist_ok=True)
         if receipt.parent.is_symlink():
             raise Stop('receipt directory must not be a symlink')
-        if not receipt.exists():
-            save(receipt, {'event': event, 'status': 'retirement-requested', 'mode': self.state['mode']})
-            self.publish(['receipts/' + receipt.name])
-        else:
-            receipt_record(receipt.read_text())
-            if not self.state.get('offer'):
-                self.publish(['receipts/' + receipt.name])  # Local presence is not a remote receipt.
+        if receipt.is_symlink():
+            raise Stop('receipt must not be a symlink')
+        if receipt.exists():
+            stored = receipt_record(receipt.read_text())
+            if stored['event'] != event:
+                raise Stop('local retirement receipt event differs')
+        if not self.state.get('offer'):
+            initial = save(receipt, {'event': event, 'status': 'retirement-requested', 'mode': self.state['mode']})
+            self.publish_receipt(receipt, initial)  # Local presence is not a remote receipt.
         shard = directory / (event + '.shard')
         if self.args.retry_deferred:
             phase = self.args.retry_deferred
@@ -1424,11 +1425,12 @@ class Retirement:
                     raise Stop('canonical shard already exists with different content')
                 atomic_bytes(canonical, content)
                 self.state['shard'] = 'waiting/' + canonical.name
-                shard_commit = self.publish_locked([self.state['shard']], index=True, snapshot=(data, content))
-                receipt = self.records / 'receipts' / (event + '.json')
-                receipt.parent.mkdir(mode=0o700, exist_ok=True)
-                save(receipt, {'event': event, 'shard': self.state['shard'], 'commit': shard_commit, 'author': data['author'], 'status': 'handoff-verified', 'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat()})
-                self.publish_locked(['receipts/' + receipt.name], index=True)
+                shard_commit, self.state['shard_hash'] = self.publish_locked(
+                    self.state['shard'], content, data['session_id'])
+                published = save(receipt, {'event': event, 'shard': self.state['shard'], 'commit': shard_commit,
+                                           'author': data['author'], 'status': 'handoff-verified',
+                                           'verified_at': datetime.datetime.now(datetime.timezone.utc).isoformat()})
+                self.publish_locked('receipts/' + receipt.name, published, data['session_id'])
                 self.state['handoff_receipt'] = 'receipts/' + receipt.name
                 self.persist()
                 self.audit('handoff-receipt', shard_path=self.state['shard'], receipt_path=self.state['handoff_receipt'])
@@ -1450,18 +1452,22 @@ class Retirement:
                 raise Stop('private receipt commit lacks preserved shard path')
             if evidence.stdout.strip() != self.state['shard_hash']:
                 raise Stop('private receipt commit contains different shard bytes')
-            self.evidence_verified = True  # Current execution, never cached state authority.
         preserved = object_record(self.git('show', self.state['shard_hash'], raw=True), 'preserved shard')
+        session_id = preserved.get('session_id')
+        if not isinstance(session_id, str) or preserved.get('event') != event:
+            raise Stop('publication lacks the expected session or event')
+        self.verified_receipt = record
+        self.published_session = session_id
         if preserved.get('author') == 'caller':
             self.flag_caller_shard(preserved)
-        session_id = preserved.get('session_id')
-        if not isinstance(session_id, str):
-            raise Stop('handoff verified; missing native session identity')
         exit_evidence = {'process_exit': 'original-process-and-recorded-native-core-ended',
                          'exit_notice_session': session_id}
         if not self.state.get('exit'):
             if record['status'] == 'retired':
                 raise Stop('published retirement lacks a recorded exit request')
+            if (self.state.get('offer', {}).get('marker_requests_exit') is not True
+                    or self.state.get('disposition') not in ('DONE', 'DECLINED')):
+                raise Stop('publication preserved without an explicit exit request')
             if self.uses_legacy_pane_identity():
                 self.pin_legacy_live_pane()
             if self.ended():
@@ -1498,8 +1504,7 @@ class Retirement:
         record['status'] = 'retired'
         record.update(exit_evidence)
         record['verified_at'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        save(receipt, record)
-        self.publish([self.state['handoff_receipt']], index=True)
+        self.publish_receipt(receipt, save(receipt, record), session_id)
         self.state.pop('exit_pty', None)  # The helper releases its PTY after publication.
         self.persist()
         self.audit('original-exit-confirmed', exit_confirmed=True, shard_path=self.state['shard'])
@@ -1513,16 +1518,21 @@ class Retirement:
             return  # An unsafe or uninitialized publication stage must remain untouched.
         if self.state.get('status') == 'retired' and not self.exit_verified:
             return  # Preserve historical remote evidence; cached/forged state cannot republish it.
-        if self.state.get('handoff_receipt') and not getattr(self, 'evidence_verified', False):
-            return  # Revalidation failure must not launder cached handoff into a new receipt.
+        if self.state.get('shard') and not hasattr(self, 'verified_receipt'):
+            return  # A failed publication or revalidation cannot authorize another write.
         receipt = self.records / 'receipts' / (self.state['id'] + '.json')
-        if receipt.exists():
+        if receipt.is_symlink() or not receipt.exists():
+            return
+        if self.state.get('handoff_receipt'):
+            record = self.verified_receipt
+        else:
             record = receipt_record(receipt.read_text())
-            record['status'] = 'retired' if self.exit_verified else ('pending-exit' if self.state.get('handoff_receipt') else 'pending-handoff')
-            record['offer'] = self.state.get('offer', {}).get('status', 'not-attempted')
-            record['exit'] = self.state.get('exit', {}).get('status', 'not-attempted')
-            save(receipt, record)
-            self.publish(['receipts/' + receipt.name], index=bool(self.state.get('shard')))
+            if record['event'] != self.state['id'] or not self.state.get('offer'):
+                return
+        record['status'] = 'retired' if self.exit_verified else ('pending-exit' if self.state.get('handoff_receipt') else 'pending-handoff')
+        record['offer'] = self.state.get('offer', {}).get('status', 'not-attempted')
+        record['exit'] = self.state.get('exit', {}).get('status', 'not-attempted')
+        self.publish_receipt(receipt, save(receipt, record), getattr(self, 'published_session', None))
 
 
 def verify_attested_exit(path):

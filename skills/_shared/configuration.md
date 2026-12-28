@@ -17,7 +17,7 @@ path = "~/Projects/agent-handoffs"
 remote = ""  # Optional expected origin URL; never creates or changes a remote.
 
 [doctrine]
-roles_path = ""
+roles_path = ""  # Accepted for compatibility. Retirement ignores this setting.
 
 [tmux]
 socket = ""  # Empty auto-detects; label uses -L, absolute path uses -S.

@@ -11,8 +11,13 @@ send into a modal. The agent can decline or report DONE without leaving a
 shard. The authorized caller can then write the retirement shard through the
 deliberate caller continuation. The offer quotes
 [Ted's waiting-list text](offer.md) byte for byte before operational instructions.
-A completion is a fresh assistant response row `RETIRE-DONE-<event>` after
-writing the shard; a decline is `RETIRE-DECLINED-<event>`. The marker must be
+The current offer gives both markers an explicit meaning. Use
+`RETIRE-DONE-<event>` to request exit after publishing the agent's shard,
+or `RETIRE-DECLINED-<event>` to decline writing the shard and request exit
+after the caller publishes it. To stay, say so without a marker. The
+controller keeps the session open and arranges publication separately.
+Never infer an exit request from an older publication-only offer.
+The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text
 or a later assistant response keeps completion pending. Trailing UI whitespace
@@ -204,7 +209,10 @@ event and path; malformed claimed remote metadata stops without changing the
 shared checkout. The recovery procedure for an already drifted shared tree is
 in [README.md](../README.md).
 Check the event and session against the offer. The helper checks the
-validated blob ID at the assigned path in the commit before pushing.
+validated blob ID at the assigned path in the commit before pushing
+each shard or receipt. The waiting entry must still be a regular file on
+the fetched master before exit. If it moved or was drained, preserve the
+receipt and reconcile with the owner before proceeding.
 Confirm the approved remote accepted the push and its freshly fetched
 master contains the publication commit. A concurrent advance is fine.
 If the helper found the same entry already published, verify the fetched
@@ -360,6 +368,9 @@ records the private attempt audit; it does not publish a new
 receipt from cached state. Repeated resumes preserve the rejected evidence
 until the operator reconciles it deliberately.
 The ledger preserves the existing publication and exit status names.
+An older combined transaction can finish observing an already submitted
+exit with ordinary `--resume`. Other legacy actions require reconciliation.
+Never replay a launch or send new input from that transaction.
 Its index preserves all steward-owned legacy metadata outside the bounded
 generated section. A legacy filename matching the same session ID prefix
 (eight characters or more) blocks another shard until deliberate reconciliation.

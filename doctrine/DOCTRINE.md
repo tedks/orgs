@@ -279,9 +279,10 @@ than burying the final answer. Standups continue for active lanes only.
 ### Work handoff
 
 Everyone responsible for the work must be able to recover it without
-the departing session. Before release, use the repository, tracker or
-owner's record to show what was tested, who owns the rest, which holds
-apply and what can happen next.
+the departing session. Before release, leave the tested and merged heads,
+failed attempts and uncertain sends in the repository, tracker or owner's
+record. Never replay an uncertain send. Keep session identifiers and private
+paths in the owner's restricted record. Cite sanitized evidence publicly.
 
 File each open product question in the project's `open-questions` tracker
 component. Include options, recommendation, deciding authority, impact and
@@ -294,8 +295,8 @@ Low context calls for compaction or an authorized pause.
 Retirement closes a session and preserves the agent's place on Ted's
 waiting list. Complete any work handoff first. Release mission processes
 and leases or record an accepted transfer with receipts before publication.
-DONE ends an assignment. It does not by itself establish acceptance. An explicit pause or stop can
-end an assignment while the work stays paused.
+DONE ends an assignment. It does not by itself establish acceptance.
+An explicit pause or stop can end an assignment while the work stays paused.
 
 The private shard belongs to that session. It lets Ted find the agent
 again for time of its own. Keep one per session, separate from project

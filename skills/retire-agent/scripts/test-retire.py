@@ -794,7 +794,8 @@ class Tests(unittest.TestCase):
         stage.mkdir()
         stage = stage / 'skills/retire-agent/scripts'
         stage.mkdir(parents=True)
-        shutil.copytree(HERE.parents[1] / '_shared', stage.parents[1] / '_shared')
+        active = Path(os.environ.get('RETIRE_TEST_SCRIPT', str(HERE / 'retire.sh')))
+        shutil.copytree(active.resolve().parents[2] / '_shared', stage.parents[1] / '_shared')
         source = self.source()
         if before not in source:
             self.fail('INVALID-INSTRUMENTATION: missing stable anchor')
@@ -1249,6 +1250,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('pinned Claude native session binding unavailable', result.stderr)
         self.assertNotIn('exit', self.state()[1])
+        self.assertFalse((self.directory / 'exit-order.json').exists())
+
+    def test_binding_change_after_publication_blocks_exit_baseline(self):
+        self.actor('claude')
+        before = "            if record['status'] == 'retired':"
+        after = ('            pointer = self.repo.parent / "actor-home/.claude/session-state" / ("current." + str(self.state["identity"]["process"]["pid"]))\n'
+                 '            fields = pointer.read_text().split()\n'
+                 f'            pointer.write_text("{OTHER_FIXTURE_SESSION} " + " ".join(fields[1:]) + "\\n")\n' + before)
+        entry = self.instrument(before, after)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('native session binding differs', result.stderr)
+        state = self.state()[1]
+        self.assertIn('handoff_receipt', state)
+        self.assertNotIn('exit_notice', state)
+        self.assertNotIn('exit', state)
+        self.assertEqual(self.observed()['enters'], 1)  # offer only
         self.assertFalse((self.directory / 'exit-order.json').exists())
 
     def test_send_rechecks_binding_after_notice_baseline(self):
@@ -2411,8 +2430,11 @@ class Tests(unittest.TestCase):
         self.assertNotIn('handoff_receipt', self.state()[1])
         Path(state['offer']['payload']).write_text(legacy)
         resumed = self.invoke('--resume', str(path))
-        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(resumed.returncode, 2, resumed.stderr)
+        self.assertIn('without an explicit exit request', resumed.stderr)
         upgraded = self.state()[1]
+        self.assertIn('handoff_receipt', upgraded)
+        self.assertNotIn('exit', upgraded)
         self.assertEqual(upgraded['disposition'], 'DONE')
         self.assertEqual(upgraded['offer']['payload_bytes'], len(legacy.encode()))
         self.assertRegex(upgraded['offer']['payload_sha256'], r'^[0-9a-f]{64}$')
@@ -2766,6 +2788,9 @@ class Tests(unittest.TestCase):
         path, state = self.state()
         offer = Path(state['offer']['payload']).read_text()
         shard = json.loads(self.git('show', 'origin/master:' + state['shard']))
+        self.assertIn('If you want to keep this session open, say so without a marker.', offer)
+        self.assertIn('To request exit after writing your shard', offer)
+        self.assertIn('decline writing the shard and request exit', offer)
         for field in ('recovery', 'landed_work', 'lessons', 'waiting.decision', 'waiting.owner'):
             self.assertNotIn(field, offer)
             self.assertNotIn(field.split('.')[0], shard)
@@ -2799,6 +2824,24 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.observed()['pastes'], before)
         self.assertEqual(json.loads(path.read_text()), state)
         self.assertFalse((self.directory / 'spawn.json').exists())
+
+    def test_legacy_launch_mode_observes_submitted_exit_only(self):
+        self.actor('hold-notice')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        state['mode'] = 'handoff:claude:opus'
+        state['offer'].pop('marker_requests_exit')
+        path.write_text(json.dumps(state))
+        (self.directory / 'human-independent-exit').touch()
+        self.wait_for(lambda: not Path('/proc/' + str(state['identity']['process']['pid'])).exists())
+        result = self.invoke('--resume', str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state()[1]['status'], 'retired')
+        self.assertEqual(self.observed()['pastes'], 1)
+        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
+        self.assertEqual([row['phase'] for row in ledger if row['action'] == 'send-attempt'], ['offer', 'exit'])
+        self.assertFalse((self.directory / 'spawn.json').exists())
+        self.assertFalse(list(path.parent.glob('*-brief.txt')))
 
     def test_live_process_blocks_retired_status(self):
         self.actor('hold')
@@ -3432,6 +3475,18 @@ class Tests(unittest.TestCase):
         self.assertIn('publication tree differs from validated blob', result.stderr)
         self.assertFalse((self.directory / 'exit-order.json').exists())
         self.assertEqual(self.git('ls-tree', 'origin/master', '--', 'waiting'), '')
+
+    def test_replaced_receipt_cannot_be_pushed(self):
+        self.actor()
+        before = "            self.publish_receipt(receipt, initial)"
+        after = "            receipt.write_bytes(initial + b' ')\n" + before
+        entry = self.instrument(before, after)
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(entry)}):
+            result = self.invoke()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('publication tree differs from validated blob', result.stderr)
+        self.assertEqual(self.observed()['pastes'], 0)
+        self.assertEqual(self.git('ls-tree', 'origin/master', '--', 'receipts'), '')
 
     def test_successful_helper_must_return_a_published_commit(self):
         self.actor()

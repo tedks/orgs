@@ -74,7 +74,7 @@ Track that identity evidence separately from the task's transport receipt.
 
 Use identity-first for a model or provider change, an explicit request
 or when a combined call cannot establish identity. Before changing owners,
-follow “Work handoff” in the project’s `doctrine/ROLES.md`. Confirm
+follow “Work handoff” in the Orgs `doctrine/ROLES.md`. Confirm
 that the launcher supports the target and that the sender can verify a
 fresh receipt. Prepare the brief from the project record and role guidance.
 
@@ -90,9 +90,10 @@ decide whether to steer or stop it.
 #### Identity-first
 
 For a model or provider change, confirm the responsible CTO authorized it.
-A CTO moving its own work based on remaining quota records why in the lane
-record. Record the target provider and model. The provider or normalized
-model selection must change. For the same provider, stop if the outgoing
+Under the November 2 ruling on `orgs-cto-self-migration-approver`, a CTO
+decides its own quota move and records why in the lane record.
+For such changes, record the target provider and model. The provider or normalized model
+selection must change. For the same provider, stop if the outgoing
 selection is unknown. A family selector matches any version in the family.
 Two distinct versioned selectors differ. Refer a tier mismatch to the CTO
 before briefing. Resolve uncertain delivery before reassigning work.
