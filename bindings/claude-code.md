@@ -62,8 +62,10 @@ revokes a pause.
 
 When the coordinator's own tokens are the scarce resource, the binding tightens:
 
-Accepted finished work triggers prompt personal thanks and retirement
-initiation in the same controller turn. Retain a lane only for a named
+Release the agent when the outcome is done or stopped, or when the agent's
+change is accepted and a named owner takes responsibility for what remains.
+At release, thank the agent personally and initiate retirement in the same
+controller turn. Retain a lane only for a named
 authorized next mission or review dependency needing its exact context;
 record reason, owner and next event/checkpoint in the existing roster.
 If a retirement command blocks, reconcile its assumption and invariant with

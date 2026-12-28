@@ -45,8 +45,8 @@ after that.
   `token-usage posture` (or `get_usage` for posture); CTOs choose the provider
   from posture.
 - A question is not a cancellation. Answer it and re-enter the mission.
-- Release the agent when the outcome is done, or when the agent's change is
-  accepted and a named owner takes responsibility for what remains.
+- Release the agent when the outcome is done or stopped, or when the agent's
+  change is accepted and a named owner takes responsibility for what remains.
   Thank the agent promptly and initiate retirement in that turn. Retain
   the lane only for a named authorized next mission or review dependency
   needing its exact context; record reason, owner, and next event/checkpoint in the roster.
