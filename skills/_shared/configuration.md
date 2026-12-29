@@ -17,7 +17,7 @@ path = "~/Projects/agent-handoffs"
 remote = ""  # Optional expected origin URL; never creates or changes a remote.
 
 [doctrine]
-roles_path = ""  # Handoff requires a real roles file or explicit --roles.
+roles_path = ""  # Accepted for compatibility. Retirement ignores this setting.
 
 [tmux]
 socket = ""  # Empty auto-detects; label uses -L, absolute path uses -S.
@@ -45,7 +45,7 @@ with its upper-case underscored environment name, for example
 `AGENT_SKILLS_TMUX_SOCKET`, `AGENT_SKILLS_HARNESS_CODEX_BIN`, and
 `AGENT_SKILLS_GITHUB_OWNER`. `AGENT_SKILLS_FLEET_HOSTS` is a JSON array of strings.
 The file is validated even when environment overrides are supplied. Paths expand
-`~`; project, handoff and roles paths must be absolute. The Codex executable is
+`~`; project, off-duty and roles paths must be absolute. The Codex executable is
 a command name or an absolute path, never a cwd-relative path. Bare tmux labels
 such as `~label` remain literal labels. No `$VARIABLE` expansion
 occurs. Empty strings are allowed only for remote, roles, tmux and GitHub owner.

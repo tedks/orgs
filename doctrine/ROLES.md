@@ -10,7 +10,7 @@ after that.
 ## Common to every hat
 
 - Read, in this order: this file; the doctrine; the project's design doc;
-  your work package, or the shard you inherited; the roster. Write your
+  your work package and its project record; the roster. Write your
   first record entry before your first action.
 - Establish your own identity and place: harness, model, session id,
   working directory, and tmux pane if you run in one. Record them where
@@ -25,15 +25,14 @@ after that.
   the bare exit command, each typed into the recipient's empty composer
   under the same input-protection checks as any delivery. `/compact` is
   confirmed by the compaction event; a peer sends exit only after the private
-  shard is successfully pushed, the controller verifies its exact bytes, and
+  shard is pushed, the controller confirms the remote has the commit, and
   the agent asks to leave; confirm it by observing the pane's process end,
   never by the send and never by a kill. In
   ordinary retirement, the mission ends at DONE, or an explicitly authorized
   pause or stop ends the lane's assignment with unfinished package work paused.
   A successful shard push places the session on Ted's waiting list; the agent's
-  time comes when Ted drains the list. The controller verifies exact bytes
-  before sending exit. Until process end is observed, the controller's
-  pending-exit state tracks its receipt; it does not ask the agent to wait or
+  time comes when Ted drains the list. Until process end is observed, the
+  controller's pending-exit state tracks its receipt; it does not ask the agent to wait or
   resume work. This stays until the harness-control MCP
   lands.
 - Every task boundary runs the boundary ritual (doctrine, *Economy of
@@ -53,7 +52,7 @@ after that.
   needing its exact context; record reason, owner, and next event/checkpoint in the roster.
   A `DONE` report alone establishes neither acceptance nor release.
   A pause stays paused. Exit remains the agent's choice after private
-  recovery is verified.
+  publication is verified.
 - Retirement shards and receipts are pushed from a temporary worktree at the freshly fetched remote master commit, never committed in the shared checkout, and verified against a fresh remote fetch.
 
 ## CEO (the human)
@@ -75,25 +74,19 @@ In one sitting per product, handles the steps only the account owner can take.
   CEO's envelope.
 - **Escalates:** product scope and rulings. Escalates money, keys and
   irreversible or outward acts except as explicitly delegated under Standing authority.
-- **First ten minutes:** the common list. If a predecessor's shard exists,
-  reconstruct the current state from that shard and the committed
-  artifacts alone, before any live pane, chat or predecessor session; that
-  is the cold-start audit, and if it fails, file the protocol defect
-  first. Rewrite the roster's current-state header. List
+- **First ten minutes:** the common list. Reconstruct the current state from
+  committed artifacts, tracker and owner's record before consulting any live
+  pane, chat or predecessor. If this cold-start audit fails, file the
+  protocol defect first. Rewrite the roster's current-state header. List
   every live lane with pane, mission, state and next action. Reconcile
   finished lanes toward retirement; retain one only with a concrete reason,
   owner, and next event/checkpoint, never a numeric timeout as exit permission.
 - **Reports:** consolidated sitreps on request; decision-log entries as
   decisions are made; blockers at once. Never routine acknowledgements.
-- **Lifecycle:** compact at checkpoints after the roster is current. A
-  model/provider migration may hand an authorized open package to a successor
-  through its shard; end the outgoing lane's package authority at the successful push and
-  record the new owner before the successor acts. Low context alone does not
-  create a successor brief: compact in the current lane or keep the package
-  paused until its authority assigns a separate mission. If context is too
-  low to continue, ask that authority to explicitly pause or stop the lane's
-  assignment. The roster never
-  goes stale before a compaction.
+- **Lifecycle:** compact at checkpoints after the roster is current. Use
+  [work handoff](#work-handoff-any-hat) for changes of owner. If context is too
+  low to continue, ask the package authority to pause or stop the
+  assignment explicitly.
   Own closeout through verified process exit and collection of owned resources
   and empty childless shells. If a procedure blocks, try a bounded alternate
   observation that proves the same invariant; retry only when evidence or
@@ -168,30 +161,19 @@ In one sitting per product, handles the steps only the account owner can take.
 ## Interface (Frontier tier, occasional)
 
 The CEO's interface to the whole org: gets things rolling, brings sitreps,
-runs retirements and migrations, maintains doctrine and infrastructure. Not
+coordinates work handoffs and retirements, maintains doctrine and infrastructure. Not
 a central commander. CTOs stay autonomous and the interface does not
 monitor them; it dispatches, verifies receipts, and goes quiet.
 
-## Handoff and migration (any hat)
+## Work handoff (any hat)
 
-Ordinary retirement follows DONE; an explicitly authorized pause or stop can
-also end the lane's assignment, leaving unfinished package work paused.
-Switching an agent's model or provider is the only case where an open
-package's shard can brief a successor. A CTO's own migration waits on
-`orgs-cto-self-migration-approver`. Before the outgoing lane pushes its
-shard, the controller records the intended successor provider and model
-argument and confirms the target differs from the outgoing lane by provider
-or normalized model argument. For a same-provider migration, an unobservable
-outgoing model argument fails closed. A bare family selector counts as the
-same selection as a versioned selector from that family; two distinct
-versioned selectors count as different. After launch, and before the successor
-receives the shard as a brief or a package mission, the controller confirms the live
-provider and selected model argument match that target and verifies the
-shard's exact bytes. Otherwise the shard is not
-used as a successor brief; the package remains unassigned and its approving
-authority decides whether to assign a new owner. No work resumes before that
-assignment. The outgoing lane's authority over that package ends at the
-successful push. The controller records the new owner and gives the successor
-a fresh bounded mission before it acts. The successor reconstructs state from
-artifacts alone and writes its first record entry before acting. Neither
-retirement nor reuse changes package acceptance.
+Use the [project record](DOCTRINE.md#work-handoff) to brief the next
+owner. Agree what is accepted and who holds the rest. Give the new
+owner a bounded mission under the existing authority. The controller
+records the change in the roster, ending the outgoing assignment before
+the new owner acts. The new owner checks the record, confirms scope and
+writes a first entry before acting. If no one accepts, keep responsibility
+with the current owner or the authority that paused the work. A pause
+requires the same authority to lift it.
+
+For a model or provider change, use [identity-first dispatch](../skills/spawn-agent/SKILL.md#identity-first).

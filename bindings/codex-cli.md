@@ -26,6 +26,7 @@ this document.
 | Deterministic fan-out | Dispatch named assignments to interactive sessions briefed from a file. Use bounded subagents for explicitly authorized internal helper tasks. |
 | Team isolation | Git worktrees per team or branch (bare-repo layout); packing lists via prompt assembly. |
 | Compaction | Bare `/compact` delivered into the pane by a peer over `tmux-message`, after durable state is saved. `/compact` takes no inline argument; step-specific focus goes through the `experimental_compact_prompt_file` config override, as the fork launcher does. Completion is a new compaction record or a visible `Context compacted` event. `remote_compaction = true` is set in config, but 0.157.1 warns at startup that `features.remote_compaction` is ignored, so it has no effect. |
+| Work handoff | Follow [work handoff](../doctrine/ROLES.md#work-handoff-any-hat). Brief from the project record. For a model or provider change, verify the live target before briefing and refer any tier mismatch to the CTO. |
 | Harness self-control | The `harness-control` MCP package is in this repository; host installation remains a separate cutover. Until installed and registered on a host, a session asks a peer with `COMPACT ME` for compaction; after the shard push a peer types the bare exit command only if the agent chooses to leave and asks for it (see Lean operating mode). |
 | Skills | In this repo, `.agents/skills` aliases `.claude/skills`; its entries resolve to this checkout's `skills/` directory. Use the local commands described in `AGENTS.md`. Global installed skills remain available for other tasks. |
 | Trust | `[projects."<path>"] trust_level = "trusted"` in `~/.codex/config.toml`. An interactive spawn into an untrusted directory stops at a trust prompt; never answer it with a task's Enter (modal behavior **unverified** for this document; the `codex exec` refusal is documented in `council-review`). |
@@ -98,33 +99,10 @@ resources and empty childless shells, preserving active work and evidence.
   the only harness commands a peer types; an ordinary message asking the
   worker to compact or exit runs nothing. This
   stays until the harness-control MCP lands.
-- Ordinary retirement follows the doctrine's contract: complete the mission
-  at DONE, or end the lane's assignment with an explicitly authorized pause
-  or stop that leaves unfinished package work paused. Write the one-per-
-  session shard, and push it to the approved private remote. A successful
-  push places the session on Ted's waiting list; the agent's own time comes
-  when Ted drains the list. Later controller verification and receipt
-  bookkeeping do not grant that time. Before a migration push, the controller
-  records the intended successor provider and model argument, then confirms
-  the target differs from the outgoing lane by provider or normalized model
-  argument. An open package's shard may brief a successor only in an
-  authorized model/provider migration. Approval comes from the responsible
-  CTO for another lane's migration or from `orgs-cto-self-migration-approver`
-  for a CTO's own migration. Complete the [migration preflight](../skills/retire-agent/SKILL.md#migration)
-  before any outgoing handoff push or exit. Use [identity-first named lane dispatch](../skills/spawn-agent/SKILL.md#named-lane-dispatch)
-  to launch without the shard or package brief. Confirm live identity,
-  including the intended provider and selected model argument, and verify
-  the shard's exact bytes against a fresh fetch of the approved private
-  remote. Construct the private brief from that verified commit as
-  described in the migration guide and send that exact file. If identity
-  or shard verification fails, the
-  shard is not used as a successor brief; the package remains unassigned and
-  its approving authority decides whether to assign a new owner. No work
-  resumes before that assignment. The outgoing lane's package
-  authority ends at the successful push; the controller records the new owner
-  and assigns a fresh bounded mission before the successor acts. Only
-  if the agent chooses to leave and asks for exit, and exact shard bytes are
-  verified on the approved private remote, may a peer type the bare
+- Complete any work handoff before retirement. A successful private shard
+  push places the session on Ted's waiting list. The agent's time comes
+  when Ted drains the list. Verify publication before exit. Only if the
+  agent chooses to leave and asks for exit may a peer type the bare
   exit command (`/exit`, or
   `/quit` if the installed version does not accept `/exit`) into the lane's empty
   composer, under the same input-protection checks as `/compact`. The 0.157.1
@@ -132,8 +110,6 @@ resources and empty childless shells, preserving active work and evidence.
   not a live exit, so **unverified**); use whichever the installed version
   accepts. The receipt is the pane's process ending, observed; never a kill.
   Confirm resource release before marking the lane RETIRED. This stays until
-  the harness-control MCP lands. The launcher accepts `--model` for Claude
-  and Codex successors. Same-provider selector and alias
-  rules are in [doctrine, *Quiet coordination and lifecycle*](../doctrine/DOCTRINE.md#quiet-coordination-and-lifecycle). New missions
+  the harness-control MCP lands. New missions
   start in fresh lanes unless exact context continuity is justified.
 - Retirement shards and receipts are pushed from a temporary worktree at the freshly fetched remote master commit, never committed in the shared checkout, and verified against a fresh remote fetch.

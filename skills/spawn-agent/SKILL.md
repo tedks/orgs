@@ -72,11 +72,11 @@ selected socket. A different session or window is an identity mismatch.
 Match the live provider, selected model and worktree to the assignment.
 Track that identity evidence separately from the task's transport receipt.
 
-Choose the briefing path before sending the brief. Use identity-first for
-migrations, explicit identity-first requests, and cases where a combined
-call cannot establish the required live identity. For migrations, complete
-the [migration preflight](../retire-agent/SKILL.md#migration) before any
-outgoing handoff push or exit.
+Use identity-first for a model or provider change, an explicit request
+or when a combined call cannot establish identity. Before changing owners,
+follow “Work handoff” in the Orgs `doctrine/ROLES.md`. Confirm
+that the launcher supports the target and that the sender can verify a
+fresh receipt. Prepare the brief from the project record and role guidance.
 
 **Combined.** For ordinary lanes, supply the brief in the launch as prompt
 text or with `--prompt-file` when you can establish both identity and
@@ -87,7 +87,19 @@ and state the observed delivery outcome separately, even if the task has a
 receipt. Preserve the child and alert the accountable lead promptly to
 decide whether to steer or stop it.
 
-**Identity-first.**
+#### Identity-first
+
+For a model or provider change, confirm the responsible CTO authorized it.
+Under the November 2, 2026 ruling on `orgs-cto-self-migration-approver`, a CTO
+decides its own move when remaining quota requires it and records why in
+the lane record. That ruling covers quota only. For other changes to the
+CTO's own assignment, follow the authority granted for the assignment.
+Refer any unresolved authority question to the delegating owner.
+Record the target provider and model. The provider or normalized model
+selection must change. For the same provider, stop if the outgoing
+selection is unknown. A family selector matches any version in the family.
+Two distinct versioned selectors differ. Refer a tier mismatch to the CTO
+before briefing. Resolve uncertain delivery before reassigning work.
 
 1. Resolve the selected server to an absolute socket path. On a running
    server, run the tmux command selected by `scripts/tmux-info.sh` with
@@ -100,7 +112,7 @@ decide whether to steer or stop it.
    and verify the name is absent before launch. To create a session on a
    running server, confirm its exact name is absent in the session inventory.
    If the inventory cannot establish the precondition, report the blocker.
-   Launch without a brief or migration shard using
+   Launch without a brief using
    `SPAWN_TMUX_SOCKET="$socket" scripts/agent-spawn.sh "$session:$window" "$agent" "$worktree" --model "$model"`.
 3. The unbriefed launcher prints the window and directory. Resolve the pane
    from tmux on the pinned socket. List the exact session's windows with
@@ -111,9 +123,7 @@ decide whether to steer or stop it.
    provider, model and worktree. If identity mismatches or remains
    unverifiable, withhold the brief, report the blocker and alert the
    accountable lead. Record the brief as withheld and preserve any child.
-4. Verify live identity before briefing. For a migration, complete the
-   [authority and shard checks and build the private brief](../retire-agent/SKILL.md#migration).
-   Send the exact brief file at `"$brief"` on the same socket with
+4. Send the exact brief file at `"$brief"` on the same socket with
    `SPAWN_TMUX_SOCKET="$socket" scripts/tmux-message.sh send "$pane_id" --prompt-file "$brief"`
    and verify a fresh receipt.
 
@@ -257,6 +267,6 @@ idle hook or final response before delivering a message to an empty composer.
 - [Reusable tools](references/reusable-tools.md): surrounding orchestration.
 
 Claude retirement exits use `tmux-message send %PANE --literal-exit /exit` only
-after a private handoff receipt. This types the slash command literally and
+after verified private publication and an explicit request to leave. This types the slash command literally and
 permits one Enter, then verifies a fresh shell resume notice. Process exit
 remains a separate lifecycle receipt. Read the messaging reference for limits.

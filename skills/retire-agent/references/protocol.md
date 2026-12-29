@@ -1,4 +1,4 @@
-# Shard and recovery contract
+# Retirement record contract
 
 The offer assigns `<git-common-dir>/retirements/<unique-event>.shard`, a private pending
 JSON file outside the working tree. After
@@ -7,12 +7,37 @@ validation the controller preserves its bytes in
 session, and updates only its bounded generated section in `waiting/INDEX.md`. The `.md` file contains JSON.
 The agent must already have permission to write that private path. Workspace
 sandboxing or an approval modal can prevent this; never bypass permissions or
-send into a modal. The agent can decline or report DONE without leaving a
-shard. The authorized caller can then write the recovery shard through the
+send into a modal. The agent can decline or report DONE or STAY without leaving a
+shard. The authorized caller can then write the retirement shard through the
 deliberate caller continuation. The offer quotes
 [Ted's waiting-list text](offer.md) byte for byte before operational instructions.
-A completion is a fresh assistant response row `RETIRE-DONE-<event>` after
-writing the shard; a decline is `RETIRE-DECLINED-<event>`. The marker must be
+Use `RETIRE-STAY-<event>` to publish and keep the session open. If no
+shard was left, use the existing caller continuation. The controller
+preserves the publication receipt and returns pending without exit input.
+If publication was interrupted and the offer was ambiguous or the Codex
+footer needed a native witness, the agent must repeat `RETIRE-STAY-<event>`
+if that reply is no longer current. Resume the same event without resending
+the offer. Wait for publication before requesting exit.
+Before leaving later, release or transfer anything acquired since publication
+and record receipts in the owner's record. Reply only `RETIRE-EXIT-<event>`.
+The controller resumes
+the same published event and verifies the new reply before requesting exit.
+
+Under the current offer, `RETIRE-DONE-<event>` requests exit after
+publication. `RETIRE-DECLINED-<event>` declines writing the shard and
+requests exit after the caller publishes it. An older publication-only
+offer carries no exit request. Use the same later exit reply, unless the
+controller has already attested a DONE reply under the Claude footer rule.
+That rule never authorizes exit for a STAY reply. Before acting on a saved
+DONE or DECLINED, check for a later STAY on the same event. Record the
+withdrawal even on a deferred retry. A visible assistant STAY for the
+event blocks exit even after a preface or with an unfamiliar suffix.
+The controller sees only the captured screen. Resume promptly. If the
+conversation has continued or the original reply is no longer visible,
+get a fresh EXIT on the published event. Before publication,
+discard the earlier DONE witness and verify STAY under the usual rules.
+Only a fresh EXIT can then request exit.
+The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text
 or a later assistant response keeps completion pending. Trailing UI whitespace
@@ -25,9 +50,10 @@ The anchored clock accepts valid 24-hour `00:00`–`23:59` or 12-hour
 Additional prose, duplicate footers, other status text,
 and that footer on a Claude target still keep completion pending. A bullet-prefixed
 Codex footer is accepted only when the pinned rollout's latest completed turn
-has the exact DONE or DECLINED marker as `last_agent_message`; a later started
-turn, partial rollout or changed final message keeps it pending. This witness
-is rechecked before private handoff publication and before exit.
+has the exact event marker as `last_agent_message`. A later started turn,
+partial rollout or changed final message keeps it pending. Before publication,
+recheck the witnessed DONE, DECLINED or STAY marker. Before exit, recheck
+the marker requesting exit, including a later EXIT on the same event.
 A pinned Claude target may render one native duration row, optionally followed by
 one UI status row in a measured form: the Claude 2.1.288 padded integer
 `tokens` row or its `globalVersion` / `latestVersion` auto-update row, or the
@@ -89,7 +115,7 @@ on ordinary observation. The controller may attest a cosmetic suffix for
 an existing ordinary Claude retirement with `--attest-claude-footer` on
 resume. This requires an already delivered offer or its preserved positive
 paste/Enter evidence, and the original process and native session binding.
-Two observations must agree on the visible final DONE marker, composer
+Two observations must agree on the visible final DONE or STAY marker, composer
 boundary, and the native reply UUID. The statusline snapshot identifies the
 session transcript. Its final main-conversation assistant message must have
 ended its turn with exactly the event marker. Its native message ID ties
@@ -98,9 +124,12 @@ same-session cost, owner, latch and route records, and checks that any
 last-prompt leaf names either the reply or a main-conversation prompt snapshot
 that directly follows it. An unsupported or incomplete tail leaves this route
 pending. The private event records the reply UUID after validating the original
-agent-authored shard and rechecks it at publication
-and before exit, including on a subsequent resume. The sender checks it again
-before typing and before Enter. The private remote recovery and process-end
+agent-authored shard and rechecks it at publication. A STAY witness applies
+only to that publication attempt. If it fails, repeat the attestation on
+the same event. If the footer persists after an attested STAY, the same
+flag can verify a later EXIT on that published event. Both observations
+must match EXIT and its native reply UUID must differ from the STAY UUID.
+For DONE or EXIT, recheck the witness before exit, including on resume. The sender checks it again before typing and before Enter. The private publication and process-end
 checks apply throughout.
 The controller never accepts a reported alternate shard path.
 
@@ -122,7 +151,7 @@ For that exact legacy envelope only, reconstruct the pre-change offer text,
 compare its complete bytes, then save its length and digest for later resumes.
 Missing or partial digest fields on any other payload remain pending.
 
-The complete envelope (use explicit `"none"` or empty lists where appropriate):
+Record the session and its closeout. Keep project state in the project record.
 
 ```json
 {
@@ -136,26 +165,8 @@ The complete envelope (use explicit `"none"` or empty lists where appropriate):
   "working_directory": "/actual/worktree",
   "tmux_window": "session:window",
   "role": "your role",
-  "landed_work": "PR and exact SHA, or explicit none",
-  "lessons": "One to five lines of lessons learned",
   "provenance": "agent-authored from named evidence",
-  "recovery": {
-    "mission": "mission",
-    "authorization": "scope and authority",
-    "pauses": "explicit pauses, or none",
-    "worktree": "/actual/worktree",
-    "branch": "branch",
-    "heads": "exact heads",
-    "tested_vs_merged": "distinguish tested commits from merged commits",
-    "evidence": "evidence paths",
-    "limits": "evidence and reconstruction limits",
-    "failures": "failed attempts, or none",
-    "open_decisions": [{"decision": "pending decision", "owner": "named owner"}],
-    "outstanding_sends": "ambiguous sends that must never be replayed, or none",
-    "next_action": "first bounded next action"
-  },
   "resources": [{"name": "owned server or lease", "status": "released", "receipt": "verification evidence"}],
-  "waiting": {"decision": "pending human decision (waiting mode only)", "owner": "human owner"},
   "exact_resume_command": "optional provider-native command; this field is last"
 }
 ```
@@ -163,9 +174,9 @@ The complete envelope (use explicit `"none"` or empty lists where appropriate):
 An empty resources list explicitly claims none remain. A transferred resource
 needs `status: "transferred"`, a named `owner`, and a transfer acceptance
 `receipt`. Unknown or pending resources block exit. Optional personal thanks
-use `personal_thanks` and `thanks_provenance`, apart from recovery. Recovery
-must stand alone without live chat, pane inspection or predecessor resumption.
-The optional native resume handle is last and is not a reconstruction shortcut.
+use `personal_thanks` and `thanks_provenance`, separate from controller receipts.
+The optional native resume handle is for Ted to return to this agent.
+Existing records remain private. Leave earlier fields intact on resume.
 
 Retain every running exec session handle until that call completes or is
 deliberately stopped. A yielded output chunk is not a completion receipt. Track
@@ -176,11 +187,11 @@ ended or document an accepted transfer. If a handle or child is still running,
 unknown, or orphaned without verified release, keep resource status pending and
 do not claim quiescence or submit DONE.
 
-After an observed decline, or a reported DONE with no shard, the caller writes
+After an observed decline, or a reported DONE or STAY with no shard, the caller writes
 the assigned file with `author: "caller"`, honest evidence attribution and
 uncertainty, and `caller_authored: "written by <lead> on behalf of the session;
 Ted may resume it"`. Record `declined: true` for a decline or
-`no_agent_shard: true` for a reported DONE with no file. The controller records
+`no_agent_shard: true` for a reported DONE or STAY with no file. The controller records
 the missing file before allowing that latter path. Supply the known native
 session ID and `exact_resume_command` as the last field. Codex uses
 `codex resume <session-id>`; Claude uses `cd <working-directory> && claude
@@ -206,8 +217,7 @@ private (tests use local bare repositories). It is a privacy authority; never
 set it to `true`. `RETIRE_REPO` and `RETIRE_SPAWN_SKILL` select alternate private
 records and the existing shared skill. The default shared skill is the
 sibling spawn-agent in the same resolved checkout; overrides must provide the
-matching published Claude/Codex model-selection and guarded literal-Claude-exit
-contracts. No pane or unsent human text is saved.
+matching guarded sender and screen reader. No pane or unsent human text is saved.
 
 Git transactions hold `.git/retirement.lock` (the common directory for
 worktrees) around duplicate-session validation and publication; a per-event
@@ -222,8 +232,18 @@ Foreign JSON records are indexed only after a matching receipt claims their
 event and path; malformed claimed remote metadata stops without changing the
 shared checkout. The recovery procedure for an already drifted shared tree is
 in [README.md](../README.md).
-Verify the shard blob on fetched private `origin/master`, publish its unique
-ledger receipt, then request bare harness exit through the shared sender.
+Check the event and session against the offer. The helper checks the
+validated blob ID at the assigned path in the commit before pushing
+each shard or receipt. The waiting entry must still be a regular file on
+the fetched master before exit. If it moved or was drained, preserve the
+receipt and reconcile with the owner before proceeding.
+Confirm the approved remote accepted the push and its freshly fetched
+master contains the publication commit. A concurrent advance is fine.
+If the helper found the same entry already published, verify the fetched
+commit it returned. If the result is uncertain, reconcile the event
+before retrying. Keep the receipt tied to that event, commit and path.
+Read the session identity from the recorded commit. Publish the receipt
+and require an explicit request to leave before sending exit.
 Claude `/exit` uses `--literal-exit`; Codex `/exit` uses `--typed-command`.
 Both require an empty composer and type the command using the shared bounded
 Enter recovery; Claude literal exit permits one Enter, Codex typed command
@@ -315,7 +335,7 @@ new publication authority. Historical accepted evidence and current pending
 reverification are distinct.
 An old notice, wrong UUID, bare resume command, absent pane or ended process
 alone cannot establish retirement. Unsupported layouts and unknown caller
-session IDs preserve the handoff pending exit verification. If the original
+session IDs preserve the record pending exit verification. If the original
 ended before any exit request, leave pending without sending into its shell.
 
 Before offering retirement, the controller observes the pinned peer through
@@ -333,26 +353,26 @@ the shared app-server daemon (what plain `codex` and `codex resume` do while the
 daemon runs; some options happen to force a private process, only `--no-daemon`
 guarantees one) holds no rollout descriptor: the daemon
 writes every attached thread, and nothing the process exposes says which one is
-its own. The reader reports `ambiguous_or_missing_live_rollout`, and handoff
+its own. The reader reports `ambiguous_or_missing_live_rollout`, and retirement
 stays pending. Such a client's `/exit` prints `To reconnect, run:` and leaves the
 thread loaded in the daemon, so it is not an exit either. Launch and resume
 lanes with `--no-daemon` where the CLI offers it; `spawn-agent` passes it when
 the binary's own help lists it. An older CLI without the flag launches without
 it, and nothing here shows such a session runs in its own process: if the
-reader cannot bind it, handoff stays pending.
+reader cannot bind it, retirement stays pending.
 If the reader or binding is unavailable, report the blocker; do not search all
 of home or `/nix/store` or infer a session from cwd, environment or newest rollout.
 Claude reads only `current.<pid>` from pinned `CLAUDE_CONFIG_DIR/session-state`
 and the installed hook's pinned `HOME/.claude/session-state` contract. Any
 present pointer must contain the same UUID, process start ticks and boot ID;
-missing, stale, malformed or conflicting bindings leave handoff pending before
+missing, stale, malformed or conflicting bindings leave retirement pending before
 exit input. No inherited environment UUID, newest-file search, cwd or timestamp
 inference establishes attribution. The actor is rechecked around lookup and
 again immediately before the sender call. Claude's pointer is asynchronous:
 it reflects the last PreToolUse hook update. A `/clear` or `/resume` after DONE
 without a later tool call can leave the old pointer, even before the sender's
 readiness interval. Neither that window nor a switch during readiness can be
-atomically excluded; an old pointer may leave a preserved handoff pending after
+atomically excluded; an old pointer may leave a preserved record pending after
 exit because the new native notice names a different session. The installed
 capture hook and canonical Codex reader are prerequisites, not inferred IDs.
 Exit notice capture joins wrapped rows and reads retained full scrollback;
@@ -360,55 +380,50 @@ history eviction or unsupported native layouts still leave completion pending.
 
 Recognized Node wrappers and native children are one logical harness; both must
 end. A replacement actor blocks completion. Nothing kills a process. Resumes
-reverify the preserved blob and receipt before exit. In `--handoff`, the
-controller fetches `origin/master` again and checks the shard immediately
-before preparing the successor brief.
+confirm commit reachability and the matching receipt before exit.
+Investigate missing or conflicting entries before acting.
 History discovery owns only `<32-lowercase-hex-event>.json` state filenames
 in the private retirement directory. Other JSON names, including independent
 publication receipts, are left untouched and do not block a new offer.
 Malformed event state records stop with their bytes preserved for operator
 reconciliation.
-After a failed immutable-shard or receipt revalidation, failure handling only
-records the private attempt audit; it does not publish a handoff-authorizing
+After a failed commit or receipt check, failure handling only
+records the private attempt audit; it does not publish a new
 receipt from cached state. Repeated resumes preserve the rejected evidence
 until the operator reconciles it deliberately.
-The ledger records pending handoff, pending exit and retired;
-its index preserves all steward-owned legacy metadata outside the bounded
+The ledger preserves the existing publication and exit status names.
+An older combined transaction can finish observing an already submitted
+exit with ordinary `--resume`. Other legacy actions require reconciliation.
+Never replay a launch or send new input from that transaction.
+Its index preserves all steward-owned legacy metadata outside the bounded
 generated section. A legacy filename matching the same session ID prefix
 (eight characters or more) blocks another shard until deliberate reconciliation.
 
 Waits are bounded: `--wait` defaults to 300 seconds (maximum 1800), model-result
 polling `--poll` defaults to 60 seconds (maximum 90); tests may shorten polling.
-Use `--wait 1200` for a handoff that needs 10–20 minutes. If the observation
+Use `--wait 1200` for a retirement that needs 10–20 minutes. If the observation
 budget ends, continue with the same mode and target using
 `scripts/retire.sh %PANE --resume PRIVATE_STATE --wait 1200`; a delivered offer is never resent.
 Process exit has a separate fast poll. The shared sender has its own bounded
 waits. Exit may end the harness before a sender receipt; the original process
 end and fresh same-session native notice remain mandatory. Offer acceptance
-and DONE remain separate. After releasing its tty holder, a resumed handoff
-can continue when the local transaction has a pane anchor, a recorded exit
-request, and recorded exit verification. The fresh published receipt must
-match the event, session, retired status and exit evidence. An attempted
-successor launch is never automatically
-repeated, including after a crash or
-unconfirmed initial delivery. Inspect the launcher's pane/receipt before any
-deliberate operator recovery. There is no ambiguous-send override or manual
+and DONE remain separate. There is no ambiguous-send override or manual
 relay in this script.
 
 Screen markers are heuristics, not atomic human exclusion or cryptographic
 actor attribution. An assistant/user deliberately spoofing another actor's
 terminal framing can be ambiguous. Schema validation checks fields and resource
-receipts, not the truth of claims, PR hashes, model identification or operational
-prose; the caller must audit those before requesting retirement.
+receipts. Check the work evidence before release.
 Observation uses spawn-agent's public `read_response_rows(pane, socket)` for
 Codex and `read_response_frame(pane, socket)` for Claude. Both APIs use the
 same capture and composer classifier. The frame API also carries the Claude
 prompt row and visible styling for the second-read comparison.
 Disposition excludes archived redraws and the live composer. Keep the final
-marker visible until the controller records
-DONE. For an ambiguous offer, every resume before the handoff receipt rechecks
-the exact preserved offer and current final marker, even after a recorded DONE
-or DECLINED. A delivered offer may use its recorded disposition on resume.
+marker visible until the controller records the choice. For an ambiguous
+offer, every resume before the publication receipt rechecks the exact
+preserved offer and current final marker, even after a recorded DONE,
+STAY or DECLINED. A delivered offer may use its recorded disposition to finish
+publication. A saved choice alone cannot authorize exit on resume.
 The socket is pinned in private state and reused for observation and transport;
 server failure is not evidence that the pane disappeared. Recognized
 `codex mcp-server` and exact Nix `codex-desktop` `app-server --listen stdio://`

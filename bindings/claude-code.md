@@ -19,7 +19,7 @@ that's the portability claim the cold-start audit tests.
 | Standup heartbeat | `/loop` (self-paced) or cron; event triggers convene directly |
 | Deterministic fan-out (enumerated sprint, fixed task list) | `Workflow` tool for explicitly authorized mechanical helper tasks. Dispatch named assignments through the interactive route. Decomposition and redirection stay with the live lead. |
 | Team isolation | git worktrees per team/branch (bare-repo layout); packing lists via prompt assembly |
-| Handoff and migration | Ordinary retirement follows DONE; an explicitly authorized pause or stop can also end the lane's assignment, leaving unfinished package work paused. An open package's shard may brief a successor only in an authorized model/provider migration. Approval comes from the responsible CTO for another lane's migration or from `orgs-cto-self-migration-approver` for a CTO's own migration. Before the outgoing lane pushes its shard, the controller records the intended successor provider and model argument and confirms the target differs from the outgoing lane by provider or normalized model argument. Complete the [migration preflight](../skills/retire-agent/SKILL.md#migration) before any outgoing handoff push or exit. Use [identity-first named lane dispatch](../skills/spawn-agent/SKILL.md#named-lane-dispatch) to launch without the shard or package brief. Confirm live identity including the intended provider and selected model argument, and verify the shard's exact bytes against a fresh fetch of the approved private remote. Construct the private brief from that verified commit as described in the migration guide and send that exact file. If verification fails, withhold the brief and leave the package unassigned until its approving authority assigns a new owner. The outgoing lane's package authority ends at the successful push. The controller records the new owner and assigns a fresh bounded mission before the successor acts. A tier mismatch still goes to the CTO before briefing. Same-provider selector and alias rules are in [doctrine, *Quiet coordination and lifecycle*](../doctrine/DOCTRINE.md#quiet-coordination-and-lifecycle). |
+| Work handoff | Follow [work handoff](../doctrine/ROLES.md#work-handoff-any-hat). Brief from the project record. For a model or provider change, verify the live target before briefing and refer any tier mismatch to the CTO. |
 | Harness self-control | **Pending** the harness-control MCP. Until it lands, a session cannot compact or exit itself: it asks with `COMPACT ME`, and a peer sends bare `/compact` over `tmux-message`; after the shard push, a peer types bare `/exit` only if the agent chooses to leave and asks for it (see Lean operating mode). |
 | Codex seat sessions | `codex exec resume <id> -` (append, single writer) / `codex exec fork <id> -` (non-mutating branch) |
 | agy seat sessions | `--conversation <id>` headless; ids via `--log-file` scrape or `~/.gemini/antigravity-cli/conversations/` |
@@ -79,24 +79,9 @@ resources and empty childless shells, preserving active work and evidence.
 - Workers message each other directly for dependencies; nothing routes through the coordinator that needs no judgment.
 - Compaction is sent into the worker's window as bare `/compact` after durable state is saved (long focus text may be delivered as an ordinary message, not a slash-command argument). A session cannot run a slash command on itself, so `COMPACT ME` asks a peer to send it over `tmux-message` and confirm the compaction event. This stays until the harness-control MCP lands.
 - Readiness is an event-driven table the coordinator keeps from `LANDED`, `BLOCKED` and `NEEDS RULING` messages, so a readiness report is a file read, not a reconstruction.
-- A finished lane follows the doctrine's retirement contract and STATES lane
-  lifecycle: complete the mission at DONE, or end the lane's assignment with
-  an explicitly authorized pause or stop that leaves unfinished package work
-  paused. Write the one-per-session shard, push it to the approved private
-  remote. A successful push places the session on Ted's waiting list; the
-  agent's time comes when Ted drains the list. Later controller verification and
-  receipt bookkeeping do not grant that time. Verify exact bytes before
-  sending a requested exit. Before a migration push, the
-  controller records the intended successor provider and model argument and
-  confirms the target differs from the outgoing lane by provider or normalized
-  model argument.
-  After launch, and before the successor receives the shard as a brief or a
-  package mission, the controller confirms the live provider and selected
-  model argument match the intended target. Otherwise the shard is not used as
-  a successor brief; the package
-  remains unassigned and its approving authority decides whether to assign a
-  new owner. No work resumes before that assignment. A model/provider migration
-  is the only case where an open package's shard can brief a successor. Only if
+- Complete any work handoff before retirement. A successful private shard
+  push places the session on Ted's waiting list. The agent's time comes
+  when Ted drains the list. Verify publication before exit. Only if
   the agent chooses to leave and asks for exit may a peer type bare `/exit` into
   the lane's empty composer over `tmux-message`, under the same input-protection checks
   as `/compact`. The receipt is the pane's process ending, observed; never a
