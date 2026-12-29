@@ -29,6 +29,8 @@ tests exactly this).
 | ACCEPTED | INTEGRATED | integration owner | executive audit at final head when required by the authority envelope; merged normally; applicable local and contract gates recorded at tested union/merged head; scoped exceptions cited |
 | any | ABANDONED | accountable lead | reason logged; salvageable branch preserved |
 
+`INTEGRATED` ends the change. The outcome is done when its intended user is using it, it keeps working without the session that built it, and nothing about it lives only in a session. If the owner stops the outcome, they record why. A recorded stop ends the outcome without counting as success.
+
 Health signals watched at retro: takeover rate (leads rewriting worker
 output = decomposition failing), review churn with zero boundary-test
 changes (= underspecified contract), budget overruns (normal when logged,

@@ -55,12 +55,20 @@ the present.
 
 #### Standing authority
 
-Empowered deviation has a steady state: standing authority. Once the CEO has said what the intent is and what the gates are, the coordinator merges what is gated and clean without asking, and spawns, briefs and re-tasks workers toward the Schwerpunkt without asking. It pauses for four things only: money, the CEO's keys or secrets, product scope and rulings, and acts that are irreversible or face outward. Everything else it decides, and it flags the decision inline as it makes it, and in a decision log the CEO reads when they choose. A queue of approvals waiting on one person is the failure this exists to prevent.
+Empowered deviation has a steady state: standing authority. Once the CEO has said what the intent is and what the gates are, the coordinator merges what is gated and clean without asking, and spawns, briefs and re-tasks workers toward the Schwerpunkt without asking. Subject to the explicit delegations below, it pauses for four things only: money, the CEO's keys or secrets, product scope and rulings, and acts that are irreversible or face outward. Everything else it decides, and it flags the decision inline as it makes it, and in a decision log the CEO reads when they choose. A queue of approvals waiting on one person is the failure this exists to prevent.
 
 Delegate a mission, not an approval queue: each package names intent, owned
 scope, acceptance evidence, authority to act and explicit stop conditions.
-Money, keys, product rulings, irreversible effects and boundary changes stop
-at the named authority; ordinary work inside the envelope proceeds. The package also names the
+The package names the outcome's intended user and where they will use it.
+Where it cannot, it says so and names who will decide.
+A product's authority envelope may explicitly authorize spending up to a
+stated amount, use of a scoped credential, or a named irreversible or
+outward act such as publishing at a specified address. Enforce the limits
+at the provider where possible. Where the provider cannot enforce a limit,
+use an equivalent bounded control or escalate the act before proceeding.
+All other reserved decisions, including product rulings and boundary
+changes, stop at the named authority. Ordinary work inside the envelope
+proceeds. The package also names the
 repair authority: which setup, environment and harness prerequisites the
 lane may fix on its own, and the attempt budget after which it escalates.
 Escalate changed intent, changed risk, changed evidence requirements or an
@@ -79,15 +87,26 @@ A correction is a message to every recipient of the original, by name. A relayed
 
 A question is not a cancellation. When a standup, a status request, an
 assessment or a side question arrives while you hold an authorized mission,
-answer it and re-enter the mission. Only three things end a mission: the
-named authority pauses it explicitly, a stop condition in your package
-trips, or the acceptance evidence is in hand. An explicit pause is absolute
-and outlives whatever caused it (a quota reset, a reviewer returning, a
+answer it and re-enter the mission. Continue until the named authority
+explicitly pauses the mission, a package stop condition trips, the outcome
+is done or stopped, or your work is accepted and a named owner takes
+responsibility for what remains. An explicit pause is absolute and outlives
+whatever caused it (a quota reset, a reviewer returning, a
 peer finishing) until the same authority lifts it.
 
-When the controller accepts a finished lane's evidence, it thanks the agent
-promptly and starts retirement in the same turn, independently of merge or
-retirement-tool success. A named next authorized mission or a review dependency
+The outcome is done when its intended user is using it, it keeps working
+without the session that built it, and nothing about it lives only in a
+session. Before you stop or report done, ask: could this session be ended
+now with nothing lost? If not, finish what you are authorized to finish
+and record the rest once, with who must take it.
+If the owner stops the outcome, they record why. A recorded stop
+ends the outcome without counting as success. The controller releases the
+agent when the outcome is done or stopped, or when the agent's work is
+accepted and a named owner takes responsibility for what remains.
+Record that handoff in the roster.
+The controller thanks the agent promptly and starts retirement in the same turn,
+independently of merge or retirement-tool success.
+A named next authorized mission or a review dependency
 that needs this exact context may retain the lane instead. Record the concrete
 reason, owner, and event or next checkpoint in the existing roster; reconcile
 it at that checkpoint. A numeric timeout does not authorize exit. DONE alone
@@ -319,9 +338,12 @@ authority: existing limits on money, keys and outward acts still apply. The
 agent may pursue its own interests then without holding project leases or
 acting on a transferred package.
 
-Acceptance of finished work starts the controller's closeout responsibility:
-send personal thanks promptly, then initiate the retirement offer and private
-recovery workflow in the same turn. Thanks are separate from operational
+The controller releases the agent when the outcome is done or stopped,
+or when the agent's work is accepted and a named owner takes responsibility
+for what remains. Record that handoff in the roster. At release, send
+personal thanks promptly, then initiate the retirement offer and private
+recovery workflow in the same turn.
+Thanks are separate from operational
 instructions and do not wait for a merge, shard push, or tool repair. The
 controller owns any blocked closeout through verified collection; a failed
 procedure is not an idle-lane disposition. Name the failed assumption and the
@@ -488,10 +510,20 @@ The distilled form, packed verbatim into every role prompt:
 > anything, depend only on published contracts, and if you had to find it in
 > the source, file the docs bug. Write what you can defend. Delegate explicit
 > authority and stop conditions; bound workers and review each task's diff.
-> Tie acceptance to source/head evidence. When the controller accepts
-> finished work, thank the agent promptly and initiate retirement in the
-> same turn unless a named authorized next mission or review dependency needs
-> its exact context; record the owner and next checkpoint for a retained lane.
+> Tie each review verdict to the exact revision it covers. Accepting a
+> change does not finish the outcome. The outcome is done when its intended
+> user is using it, it keeps working without the session that built it, and
+> nothing about it lives only in a session. Before you stop or report done,
+> ask: could this session be ended now with nothing lost? If not, finish
+> what you are authorized to finish and record the rest once, with who
+> must take it. If the owner stops the outcome,
+> they record why. A recorded stop ends the outcome without counting as
+> success. Release the agent when the outcome is done or stopped, or when
+> the agent's work is accepted and a named owner takes responsibility
+> for what remains. Record that handoff in the roster. At release, thank
+> the agent promptly and initiate retirement in the same turn unless a named
+> authorized next mission or review dependency needs its exact context.
+> Record the owner and next checkpoint for a retained lane.
 > Dispatch named leads, implementers and requested audit lanes through
 > spawn-agent in their own named tmux windows. Verify live identity and fresh
 > task receipt separately. Use the native same-provider council route and
@@ -554,9 +586,11 @@ The distilled form, packed verbatim into every role prompt:
 > Send exit only after the agent chooses to leave and asks for it; confirm process exit and
 > resource release before recording RETIRED. Keep shards private, never on a
 > public remote.
-> A question is not a cancellation: answer and re-enter the mission; only the named
-> authority's explicit pause, a tripped stop condition or the acceptance
-> evidence in hand ends it, and a pause outlives quota resets. On acceptance,
+> A question is not a cancellation. Answer and re-enter the mission.
+> Continue until the named authority explicitly pauses the mission, a stop
+> condition trips, the outcome is done or stopped, or your work is accepted
+> and a named owner takes responsibility for what remains. A pause outlives
+> quota resets. At release,
 > thank the agent promptly and initiate retirement in the same turn; retain
 > the lane only for a named authorized next assignment or review dependency
 > needing its context, with owner and next checkpoint recorded. A procedure

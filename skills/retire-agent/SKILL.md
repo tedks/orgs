@@ -1,11 +1,11 @@
 ---
 name: retire-agent
-description: Close out accepted agent work with a private resumable handoff and voluntary verified exit, or transfer the handoff to a fresh successor.
+description: Close out a released agent's work with a private resumable handoff and voluntary verified exit, or transfer the handoff to a fresh successor.
 ---
 
 # retire-agent
 
-Use this when a controller accepts finished lane work and initiates closeout,
+Use this when a controller releases an agent and initiates closeout,
 or for an explicitly authorized retirement, waiting handoff, or migration.
 Send personal thanks promptly, independently of this skill's success; the
 offer and operational recovery are separate. A retained lane needs a named
