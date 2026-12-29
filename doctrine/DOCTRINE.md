@@ -59,6 +59,8 @@ Empowered deviation has a steady state: standing authority. Once the CEO has sai
 
 Delegate a mission, not an approval queue: each package names intent, owned
 scope, acceptance evidence, authority to act and explicit stop conditions.
+The package names the outcome's intended user and where they will use it.
+Where it cannot, it says so and names who will decide.
 A product's authority envelope may explicitly authorize spending up to a
 stated amount, use of a scoped credential, or a named irreversible or
 outward act such as publishing at a specified address. Enforce the limits
@@ -94,7 +96,10 @@ peer finishing) until the same authority lifts it.
 
 The outcome is done when its intended user is using it, it keeps working
 without the session that built it, and nothing about it lives only in a
-session. If the owner stops the outcome, they record why. A recorded stop
+session. Before you stop or report done, ask: could this session be ended
+now with nothing lost? If not, finish what you are authorized to finish
+and record the rest once, with who must take it.
+If the owner stops the outcome, they record why. A recorded stop
 ends the outcome without counting as success. The controller releases the
 agent when the outcome is done or stopped, or when the agent's work is
 accepted and a named owner takes responsibility for what remains.
@@ -508,7 +513,10 @@ The distilled form, packed verbatim into every role prompt:
 > Tie each review verdict to the exact revision it covers. Accepting a
 > change does not finish the outcome. The outcome is done when its intended
 > user is using it, it keeps working without the session that built it, and
-> nothing about it lives only in a session. If the owner stops the outcome,
+> nothing about it lives only in a session. Before you stop or report done,
+> ask: could this session be ended now with nothing lost? If not, finish
+> what you are authorized to finish and record the rest once, with who
+> must take it. If the owner stops the outcome,
 > they record why. A recorded stop ends the outcome without counting as
 > success. Release the agent when the outcome is done or stopped, or when
 > the agent's work is accepted and a named owner takes responsibility
