@@ -897,7 +897,7 @@ class Retirement:
 
     def stay_visible(self):
         # Withdrawing permission is safe even when a suffix prevents positive
-        # identification. Only an assistant row above the composer can veto.
+        # identification. A continuation after a preface may also withdraw.
         self.verify_identity()
         try:
             rows = self.screen.read_response_rows(self.args.pane, self.state['socket'])
@@ -905,11 +905,14 @@ class Retirement:
             raise Stop('cannot check for withdrawn consent: ' + error.reason) from error
         if rows is None:
             raise Stop('cannot check for withdrawn consent on an unknown frame')
-        marker = re.compile(r'^[●•] RETIRE-(DONE|DECLINED|STAY|EXIT)-' + self.state['id'] + r'(?=\s|$)')
+        event = self.state['id']
+        stay = re.compile(r'(?<![\w-])RETIRE-STAY-' + event + r'(?![\w-])')
+        other = re.compile(r'^[●•] RETIRE-(?:DONE|DECLINED|EXIT)-' + event + r'\s*$')
         for row in reversed(rows):
-            match = marker.match(row)
-            if match:
-                return match[1] == 'STAY'
+            if stay.search(row):
+                return True
+            if other.fullmatch(row):
+                break
         return False
 
     def observe(self):
@@ -1520,6 +1523,11 @@ class Retirement:
                 self.persist()
                 self.audit('exit-request-withdrawn', disposition='STAY')
                 choice = 'STAY'
+            elif (choice in ('DONE', 'DECLINED') and not self.ended()
+                  and not self.state.get('attested_claude_reply') and self.observe() != choice):
+                # A saved choice can finish publication. It cannot prove current
+                # consent after a conversation or redraw hid a withdrawal.
+                choice = None
             if (self.state.get('offer', {}).get('marker_requests_exit') is not True
                     or choice not in ('DONE', 'DECLINED')):
                 # A controller-attested Claude reply already includes an exit choice.

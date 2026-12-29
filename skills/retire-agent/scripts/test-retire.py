@@ -321,6 +321,8 @@ def terminal(directory, mode):
                 history = '● RETIRE-STAY-' + event + '\r\n'
                 if mode.startswith('codex'):
                     record_codex_completion('RETIRE-STAY-' + event)
+                if (directory / 'prefaced-stay').exists():
+                    history = '● I have decided to stay.\r\n\r\n  RETIRE-STAY-' + event + '\r\n'
                 if (directory / 'unknown-suffix').exists():
                     history += '  Unrecognized footer\r\n● Extra text\r\n'
                 later_stay.unlink()
@@ -2881,6 +2883,15 @@ class Tests(unittest.TestCase):
         self.command(*self.tmux, 'send-keys', '-t', self.pane, 'C-u')
         self.change_to_stay(path, state, '--retry-deferred', 'exit')
 
+    def test_prefaced_stay_cancels_deferred_exit(self):
+        self.actor('codex-exit-draft')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        self.assertEqual(state['exit']['status'], 'deferred')
+        self.command(*self.tmux, 'send-keys', '-t', self.pane, 'C-u')
+        (self.directory / 'prefaced-stay').touch()
+        self.change_to_stay(path, state, '--retry-deferred', 'exit')
+
     def test_visible_stay_with_unknown_suffix_cancels_exit(self):
         self.actor('claude-exit-draft')
         self.assertEqual(self.invoke().returncode, 2)
@@ -3530,6 +3541,13 @@ class Tests(unittest.TestCase):
         path.with_suffix('.shard').write_text(json.dumps(data))
         (self.directory / 'human-cleared-history').touch()
         self.wait_for(lambda: 'RETIRE-DONE' not in self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        result = self.invoke('--waiting', '--resume', str(path))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('handoff_receipt', self.state()[1])
+        self.assertNotIn('exit', self.state()[1])
+        (self.directory / 'later-exit').touch()
+        self.wait_for(lambda: 'RETIRE-EXIT-' + state['id'] in
+                      self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
         result = self.invoke('--waiting', '--resume', str(path))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.observed()['pastes'], 1)

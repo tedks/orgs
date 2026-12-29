@@ -31,7 +31,10 @@ controller has already attested a DONE reply under the Claude footer rule.
 That rule never authorizes exit for a STAY reply. Before acting on a saved
 DONE or DECLINED, check for a later STAY on the same event. Record the
 withdrawal even on a deferred retry. A visible assistant STAY for the
-event blocks exit even with an unfamiliar suffix. Before publication,
+event blocks exit even after a preface or with an unfamiliar suffix.
+The controller sees only the captured screen. Resume promptly. If the
+conversation has continued or the original reply is no longer visible,
+get a fresh EXIT on the published event. Before publication,
 discard the earlier DONE witness and verify STAY under the usual rules.
 Only a fresh EXIT can then request exit.
 The marker must be
@@ -419,7 +422,8 @@ Disposition excludes archived redraws and the live composer. Keep the final
 marker visible until the controller records the choice. For an ambiguous
 offer, every resume before the publication receipt rechecks the exact
 preserved offer and current final marker, even after a recorded DONE,
-STAY or DECLINED. A delivered offer may use its recorded disposition on resume.
+STAY or DECLINED. A delivered offer may use its recorded disposition to finish
+publication. A saved choice alone cannot authorize exit on resume.
 The socket is pinned in private state and reused for observation and transport;
 server failure is not evidence that the pane disappeared. Recognized
 `codex mcp-server` and exact Nix `codex-desktop` `app-server --listen stdio://`
