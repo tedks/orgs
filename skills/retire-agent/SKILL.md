@@ -178,14 +178,16 @@ Run `scripts/retire.sh %PANE --retire --resume STATE --attest-claude-footer`.
 The controller attests that the extra rows are UI. For DONE it must also
 confirm the agent chose exit. STAY permits publication only. After STAY,
 a separate EXIT reply on the published event is required to leave.
-Use the flag while the original event is still
-awaiting observation, before a completion or publication has been recorded.
+For DONE or STAY, use the flag while the original event still awaits
+observation. If the unfamiliar footer persists after an attested STAY,
+resume the same published event with the flag to verify a fresh
+`RETIRE-EXIT-<event>` reply. The STAY reply cannot serve as that proof.
 The tool must independently
 see the same event marker on screen and in the bound Claude session's final
 reply. The suffix and composer boundary must stay stable across both samples. For example, an unfamiliar token-count row with that evidence can
 proceed. A different process in the same pane, a changed reply, or an
 active draft means the sender has no authority to submit exit. The private
-transaction confirms the remote commit. For an attested DONE, the sender rechecks the bound reply
+transaction confirms the remote commit. For an attested DONE or EXIT, the sender rechecks the bound reply
 before typing the exit command and again before submitting it.
 If the original agent shard is missing, preserve the pending event and resume
 attestation only after recovering the original shard. If the bound final reply

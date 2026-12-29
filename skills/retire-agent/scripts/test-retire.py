@@ -52,7 +52,7 @@ def claude_hint_rows(mode, event, disposition):
     real = [row.replace(CLAUDE_HINT_EVENT, event) for row in (HERE / CLAUDE_HINT_FIXTURE).read_text().split('\n')
             if row and not row.startswith('#')]
     rows = list(real)
-    if disposition in ('DECLINED', 'STAY'):
+    if disposition in ('DECLINED', 'STAY', 'EXIT'):
         rows[0] = rows[0].replace('RETIRE-DONE-', 'RETIRE-' + disposition + '-')
     marker, hint, permission = rows[0], rows[1], rows[6]
     assert 'RETIRE-' in marker and '●' in marker and 'new task?' in hint and '1 agent' in permission
@@ -317,13 +317,21 @@ def terminal(directory, mode):
                 draw()
             later_stay = directory / 'later-stay'
             if later_stay.exists():
+                footer_rows = None
                 history = '● RETIRE-STAY-' + event + '\r\n'
+                if mode.startswith('codex'):
+                    record_codex_completion('RETIRE-STAY-' + event)
+                if (directory / 'unknown-suffix').exists():
+                    history += '  Unrecognized footer\r\n● Extra text\r\n'
                 later_stay.unlink()
                 draw()
             later_exit = directory / 'later-exit'
             if later_exit.exists():
-                footer_rows = None
-                history = '● RETIRE-EXIT-' + event + '\r\n'
+                if footer_rows:
+                    footer_rows = claude_hint_rows(mode, event, 'EXIT')
+                    history = ''
+                else:
+                    history = '● RETIRE-EXIT-' + event + '\r\n'
                 later_exit.unlink()
                 draw()
             fresh_decline = directory / 'human-fresh-decline'
@@ -459,7 +467,7 @@ def terminal(directory, mode):
                                 shard.symlink_to(target)
                             elif mode not in ('decline', 'ambiguous-decline', 'no-shard', 'stay-no-shard'):
                                 shard.write_text(json.dumps(data))
-                            if mode in ('push-reject', 'stay-push-reject'):
+                            if mode in ('push-reject', 'stay-push-reject', 'codex-witness-reject'):
                                 hook = directory / 'remote.git' / 'hooks' / 'pre-receive'
                                 hook.write_text('#!/bin/sh\nexit 1\n')
                                 hook.chmod(0o700)
@@ -505,7 +513,7 @@ def terminal(directory, mode):
                                 elif 'claude-hint' in mode:
                                     footer_rows = claude_hint_rows(mode, event, 'DECLINED' if mode.endswith('-decline') else disposition)
                                 else:
-                                    reply_bullet = '•' if mode.startswith('codex-12h-footer') or mode in ('codex-real-reply-row', 'codex-real-reply-row-invalid-shard', 'decline-codex-real-reply-row', 'codex-spoofed-footer-reply',
+                                    reply_bullet = '•' if mode.startswith('codex-12h-footer') or mode in ('codex-real-reply-row', 'codex-witness-reject', 'codex-real-reply-row-invalid-shard', 'decline-codex-real-reply-row', 'codex-spoofed-footer-reply',
                                                                    'codex-bullet-footer-later-turn',
                                                                    'codex-bullet-footer-malformed-rollout') else '●'
                                     history += reply_bullet + ' RETIRE-' + disposition + '-' + event + '\r\n'
@@ -513,7 +521,7 @@ def terminal(directory, mode):
                                         history += '✻ Baked for 37s · done 6:25 PM\r\n'
                                         if mode == 'claude-real-reply-row-status':
                                             history += '  globalVersion: 2.1.288 · latestVersion: 2.1.289 ✘ Auto-update failed: no write permission to npm prefix · Run claude doctor\r\n'
-                                    if mode.startswith('codex-12h-footer') or mode in ('codex-real-reply-row', 'codex-real-reply-row-invalid-shard', 'decline-codex-real-reply-row', 'codex-spoofed-footer-reply',
+                                    if mode.startswith('codex-12h-footer') or mode in ('codex-real-reply-row', 'codex-witness-reject', 'codex-real-reply-row-invalid-shard', 'decline-codex-real-reply-row', 'codex-spoofed-footer-reply',
                                                 'codex-bullet-footer-later-turn',
                                                 'codex-bullet-footer-malformed-rollout'):
                                         if not mode.startswith('codex-12h-footer'):
@@ -2873,6 +2881,38 @@ class Tests(unittest.TestCase):
         self.command(*self.tmux, 'send-keys', '-t', self.pane, 'C-u')
         self.change_to_stay(path, state, '--retry-deferred', 'exit')
 
+    def test_visible_stay_with_unknown_suffix_cancels_exit(self):
+        self.actor('claude-exit-draft')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        self.assertEqual(state['exit']['status'], 'deferred')
+        self.command(*self.tmux, 'send-keys', '-t', self.pane, 'C-u')
+        (self.directory / 'unknown-suffix').touch()
+        self.change_to_stay(path, state, '--retry-deferred', 'exit')
+
+    def test_stay_replaces_witnessed_codex_done(self):
+        self.actor('codex-witness-reject')
+        self.assertIn('private publication failed', self.invoke().stderr)
+        path, state = self.state()
+        self.assertTrue(state['native_marker_witness'])
+        (self.directory / 'remote.git/hooks/pre-receive').write_text('#!/bin/sh\nexit 0\n')
+        self.change_to_stay(path, state)
+
+    def test_stay_replaces_attested_claude_done(self):
+        path, transcript, reply = self.unrecognized_claude_footer()
+        hook = self.directory / 'remote.git/hooks/pre-receive'
+        hook.write_text('#!/bin/sh\nexit 1\n')
+        hook.chmod(0o700)
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertIn('private publication failed', result.stderr)
+        state = self.state()[1]
+        self.assertTrue(state['attested_claude_reply'])
+        reply['uuid'] = str(uuid.uuid4())
+        reply['message']['content'][0]['text'] = 'RETIRE-STAY-' + state['id']
+        transcript.write_text(json.dumps(reply) + '\n')
+        hook.write_text('#!/bin/sh\nexit 0\n')
+        self.change_to_stay(path, state)
+
     def test_stay_after_decline_on_caller_resume(self):
         self.actor('decline')
         self.assertEqual(self.invoke().returncode, 2)
@@ -4250,7 +4290,7 @@ class Tests(unittest.TestCase):
         return path, transcript, reply
 
     def test_attested_stay_publishes_without_exit(self):
-        path, _, reply = self.unrecognized_claude_footer('STAY')
+        path, transcript, reply = self.unrecognized_claude_footer('STAY')
         result = self.invoke('--resume', str(path), '--attest-claude-footer')
         self.assertEqual(result.returncode, 2, result.stderr)
         state = self.state()[1]
@@ -4260,7 +4300,27 @@ class Tests(unittest.TestCase):
         ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
         self.assertTrue(any(row.get('reply_uuid') == reply['uuid'] and row.get('disposition') == 'STAY'
                             for row in ledger))
-        self.request_exit_on_published_event(path, state)
+        self.assertIn('handoff_receipt', state)
+        (self.directory / 'later-exit').touch()
+        marker = 'RETIRE-EXIT-' + state['id']
+        self.wait_for(lambda: marker in self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        # The unknown footer persists. Neither the screen alone nor the old
+        # native STAY reply can authorize exit.
+        self.assertEqual(self.invoke('--resume', str(path)).returncode, 2)
+        args = ('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(self.invoke(*args).returncode, 2)
+        self.assertNotIn('exit', self.state()[1])
+        message = dict(reply['message'], id='fresh-message', content=[{'type': 'text', 'text': marker}])
+        transcript.write_text(json.dumps(dict(reply, message=message)) + '\n')
+        self.assertIn('fresh Claude reply', self.invoke(*args).stderr)
+        self.assertNotIn('exit', self.state()[1])
+        later = dict(reply, uuid=str(uuid.uuid4()), message=message)
+        transcript.write_text(json.dumps(reply) + '\n' + json.dumps(later) + '\n')
+        result = self.invoke(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.state()[1]['attested_claude_reply'], later['uuid'])
+        self.assertEqual(self.observed()['pastes'], 1)
+        self.assertEqual(self.observed()['exit_enters'], 1)
 
     def test_attested_stay_rechecks_reply_before_publication(self):
         path, transcript, reply = self.unrecognized_claude_footer('STAY')
@@ -4271,6 +4331,7 @@ class Tests(unittest.TestCase):
             result = self.invoke('--resume', str(path), '--attest-claude-footer')
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('attested Claude reply changed', result.stderr)
+        self.assertEqual(self.invoke('--resume', str(path)).returncode, 2)
         self.assertNotIn('handoff_receipt', self.state()[1])
         self.assertNotIn('exit', self.state()[1])
 

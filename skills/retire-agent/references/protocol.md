@@ -30,7 +30,10 @@ offer carries no exit request. Use the same later exit reply, unless the
 controller has already attested a DONE reply under the Claude footer rule.
 That rule never authorizes exit for a STAY reply. Before acting on a saved
 DONE or DECLINED, check for a later STAY on the same event. Record the
-withdrawal even on a deferred retry. Only a fresh EXIT can then request exit.
+withdrawal even on a deferred retry. A visible assistant STAY for the
+event blocks exit even with an unfamiliar suffix. Before publication,
+discard the earlier DONE witness and verify STAY under the usual rules.
+Only a fresh EXIT can then request exit.
 The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text
@@ -120,8 +123,10 @@ that directly follows it. An unsupported or incomplete tail leaves this route
 pending. The private event records the reply UUID after validating the original
 agent-authored shard and rechecks it at publication. A STAY witness applies
 only to that publication attempt. If it fails, repeat the attestation on
-the same event. For DONE, recheck the witness before exit, including on
-resume. The sender checks it again before typing and before Enter. The private publication and process-end
+the same event. If the footer persists after an attested STAY, the same
+flag can verify a later EXIT on that published event. Both observations
+must match EXIT and its native reply UUID must differ from the STAY UUID.
+For DONE or EXIT, recheck the witness before exit, including on resume. The sender checks it again before typing and before Enter. The private publication and process-end
 checks apply throughout.
 The controller never accepts a reported alternate shard path.
 

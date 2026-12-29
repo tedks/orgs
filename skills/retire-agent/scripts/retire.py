@@ -885,7 +885,7 @@ class Retirement:
         raise Stop('current Claude turn lacks the exact final retirement reply')
 
     def require_attested_reply(self):
-        if self.state.get('attested_claude_reply') != self.claude_final_reply():
+        if self.state.get('attested_claude_reply') != self.claude_final_reply(self.state['disposition']):
             raise Stop('attested Claude reply changed')
 
     def claude_response_frame(self):
@@ -894,6 +894,23 @@ class Retirement:
         except self.screen.DeliveryError as error:
             raise Stop('shared observation deferred: ' + error.reason) from error
         return frame if frame is not None else (None, None, None)
+
+    def stay_visible(self):
+        # Withdrawing permission is safe even when a suffix prevents positive
+        # identification. Only an assistant row above the composer can veto.
+        self.verify_identity()
+        try:
+            rows = self.screen.read_response_rows(self.args.pane, self.state['socket'])
+        except self.screen.DeliveryError as error:
+            raise Stop('cannot check for withdrawn consent: ' + error.reason) from error
+        if rows is None:
+            raise Stop('cannot check for withdrawn consent on an unknown frame')
+        marker = re.compile(r'^[●•] RETIRE-(DONE|DECLINED|STAY|EXIT)-' + self.state['id'] + r'(?=\s|$)')
+        for row in reversed(rows):
+            match = marker.match(row)
+            if match:
+                return match[1] == 'STAY'
+        return False
 
     def observe(self):
         self.verify_identity()
@@ -971,10 +988,15 @@ class Retirement:
                          and len(status) == len(rule) - 2
                          and self.claude_status_rendered(rows, position, prompt))
         if tail and not (codex_footer or claude_footer or claude_status):
-            if not (getattr(self.args, 'attest_claude_footer', False) and agent == 'claude'
-                    and marker[1] in ('DONE', 'STAY') and prompt is not None):
+            later_exit = marker[1] == 'EXIT' and self.state.get('published_claude_stay')
+            retry_exit = later_exit and self.state.get('disposition') == 'EXIT' and self.state.get('attested_claude_reply')
+            if not (agent == 'claude' and prompt is not None
+                    and (getattr(self.args, 'attest_claude_footer', False) or retry_exit)
+                    and (later_exit or marker[1] in ('DONE', 'STAY'))):
                 return None
             reply = self.claude_final_reply(marker[1])
+            if later_exit and reply == self.state['published_claude_stay']:
+                raise Stop('exit requires a fresh Claude reply')
             again, current_prompt, _ = self.claude_response_frame()
             if again != rows or current_prompt != prompt or self.claude_final_reply(marker[1]) != reply:
                 raise Stop('Claude response changed between observations')
@@ -1254,7 +1276,9 @@ class Retirement:
         if state['pane'] != self.args.pane or (state['mode'] != self.args.mode and not observing):
             raise Stop('resume pane/mode differs')
         if state.get('attested_claude_reply') and state.get('disposition') != 'DONE':
-            raise Stop('footer attestation requires an agent-authored DONE reply')
+            if not (state.get('disposition') == 'EXIT' and state.get('handoff_receipt')
+                    and state.get('published_claude_stay') and state['published_claude_stay'] != state['attested_claude_reply']):
+                raise Stop('footer attestation requires an agent-authored DONE reply or a fresh EXIT after STAY')
         if state.get('shard') and not re.fullmatch(r'waiting/[\w.-]+\.md', state['shard']):
             raise Stop('invalid preserved shard path')
         if state.get('handoff_receipt') and state['handoff_receipt'] != 'receipts/' + state['id'] + '.json':
@@ -1319,6 +1343,8 @@ class Retirement:
                     or self.state.get('offer', {}).get('status') not in ('delivered', 'ambiguous')
                     or self.state.get('exit') or self.state.get('disposition') == 'DECLINED'
                     or (not self.state.get('attested_claude_reply')
+                        and not (self.state.get('published_claude_stay') and self.state.get('handoff_receipt')
+                                 and self.state.get('disposition') == 'STAY')
                         and (self.state.get('disposition') or self.state.get('handoff_receipt')))
                     or not self.state.get('pane_anchor') or not self.state.get('native_session_id')):
                 raise Stop('footer attestation requires the original live Claude offer before exit')
@@ -1361,6 +1387,13 @@ class Retirement:
                 ambiguous_offer = self.state.get('offer', {}).get('status') == 'ambiguous'
                 if ambiguous_offer:
                     self.observe_ambiguous_offer()  # Recheck even a cached DONE before publication.
+                if self.state.get('disposition') == 'DONE' and self.stay_visible():
+                    # Re-observe STAY under the full publication rules. An old
+                    # DONE witness cannot establish the replacement choice.
+                    self.state.pop('attested_claude_reply', None)
+                    self.state.pop('native_marker_witness', None)
+                    self.state['disposition'] = None
+                    self.persist()
                 if ambiguous_offer or self.state.get('disposition') not in ('DONE', 'STAY'):
                     if not ambiguous_offer:
                         self.send('offer', self.offer_payload(event, shard))
@@ -1412,6 +1445,7 @@ class Retirement:
                         raise Stop('attested reply and agent shard name different sessions')
                     if self.claude_final_reply('STAY') != self.observed_claude_reply:
                         raise Stop('attested Claude reply changed')
+                    self.state['published_claude_stay'] = self.observed_claude_reply
                     self.audit('controller-attested-footer', disposition='STAY',
                                reply_uuid=self.observed_claude_reply)
                 elif new_reply:
@@ -1480,23 +1514,30 @@ class Retirement:
             choice = self.state.get('disposition')
             # A newer STAY withdraws consent, including after a no-paste deferral.
             # Save it so a redraw cannot restore the previous exit request.
-            if choice in ('DONE', 'DECLINED') and not self.ended() and self.observe() == 'STAY':
+            if choice in ('DONE', 'DECLINED', 'EXIT') and not self.ended() and self.stay_visible():
                 self.state['disposition'] = 'STAY'
                 self.state.pop('attested_claude_reply', None)
                 self.persist()
                 self.audit('exit-request-withdrawn', disposition='STAY')
                 choice = 'STAY'
-            if choice == 'STAY' and record['status'] == 'pending-exit':
-                # A previous deferral is no longer an outstanding exit request.
-                record.update(status='handoff-verified', exit='not-attempted')
-                receipt = self.records / self.state['handoff_receipt']
-                self.publish_receipt(receipt, save(receipt, record), session_id)
             if (self.state.get('offer', {}).get('marker_requests_exit') is not True
                     or choice not in ('DONE', 'DECLINED')):
                 # A controller-attested Claude reply already includes an exit choice.
                 if choice != 'DONE' or not self.state.get('attested_claude_reply'):
+                    self.observed_claude_reply = None
                     if not self.args.resume or self.observe() != 'EXIT':
+                        if choice == 'STAY' and record['status'] == 'pending-exit':
+                            # A previous deferral is no longer an outstanding exit request.
+                            record.update(status='handoff-verified', exit='not-attempted')
+                            receipt = self.records / self.state['handoff_receipt']
+                            self.publish_receipt(receipt, save(receipt, record), session_id)
                         raise Stop('publication preserved without an explicit exit request')
+                    if self.observed_claude_reply:
+                        # Only the new EXIT witness may guard sender input.
+                        self.state['disposition'] = 'EXIT'
+                        self.state['attested_claude_reply'] = self.observed_claude_reply
+                        self.require_attested_reply()
+                        self.persist()
                     choice = 'EXIT'
                     self.audit('exit-request-observed', disposition=choice)
             self.leave_requested = True
@@ -1576,7 +1617,7 @@ def verify_attested_exit(path):
     retirement.load_resume()
     state = retirement.state
     if (state['identity']['process']['agent'] != 'claude' or not state.get('attested_claude_reply')
-            or state.get('disposition') != 'DONE' or not state.get('handoff_receipt')
+            or state.get('disposition') not in ('DONE', 'EXIT') or not state.get('handoff_receipt')
             or state.get('exit', {}).get('status') != 'attempting'):
         raise Stop('attested exit guard requires the active retirement attempt')
     retirement.verify_live_pane()
