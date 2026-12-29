@@ -91,8 +91,11 @@ decide whether to steer or stop it.
 
 For a model or provider change, confirm the responsible CTO authorized it.
 Under the November 2, 2026 ruling on `orgs-cto-self-migration-approver`, a CTO
-decides its own quota move and records why in the lane record.
-For such changes, record the target provider and model. The provider or normalized model
+decides its own move when remaining quota requires it and records why in
+the lane record. That ruling covers quota only. For other changes to the
+CTO's own assignment, follow the authority granted for the assignment.
+Refer any unresolved authority question to the delegating owner.
+Record the target provider and model. The provider or normalized model
 selection must change. For the same provider, stop if the outgoing
 selection is unknown. A family selector matches any version in the family.
 Two distinct versioned selectors differ. Refer a tier mismatch to the CTO

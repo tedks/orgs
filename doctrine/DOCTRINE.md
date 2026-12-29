@@ -517,8 +517,9 @@ The distilled form, packed verbatim into every role prompt:
 > project records alone. For model or provider changes, use
 > identity-first dispatch. Release or transfer resources with receipts.
 > A successful private shard push places the session on Ted's waiting list.
-> A rejected push leaves publication pending. Before exit, confirm the approved
-> private remote has the publication commit. Exit preserves the place on the list.
+> A rejected push leaves publication pending. Send exit only when the agent
+> asks to leave. First confirm the approved private remote has the publication
+> commit. Exit preserves the place on the list.
 > The agent's time is its own when Ted drains the list.
 > If a session declines to write a shard or leaves none, its caller (normally
 > its lead or the interface) writes one on its behalf, flags it for Ted to

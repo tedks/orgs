@@ -54,7 +54,8 @@ or process-end proof to make the procedure finish.
 
 For publication without exit, use `RETIRE-STAY-<event>`. Leave the
 session open. On a later `RETIRE-EXIT-<event>` reply, use `--resume STATE`
-for that same published event. This also covers older offers whose markers
+for that same published event. Repeat `--waiting` for a waiting event.
+This also covers older offers whose markers
 did not ask for exit. A pending result alone never authorizes input.
 
 Offer the waiting-list message to **every** agent, including Utility. An agent
