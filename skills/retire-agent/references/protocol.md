@@ -42,9 +42,10 @@ The anchored clock accepts valid 24-hour `00:00`–`23:59` or 12-hour
 Additional prose, duplicate footers, other status text,
 and that footer on a Claude target still keep completion pending. A bullet-prefixed
 Codex footer is accepted only when the pinned rollout's latest completed turn
-has the exact DONE or DECLINED marker as `last_agent_message`; a later started
-turn, partial rollout or changed final message keeps it pending. This witness
-is rechecked before private shard publication and before exit.
+has the exact event marker as `last_agent_message`. A later started turn,
+partial rollout or changed final message keeps it pending. Before publication,
+recheck the witnessed DONE, DECLINED or STAY marker. Before exit, recheck
+the marker requesting exit, including a later EXIT on the same event.
 A pinned Claude target may render one native duration row, optionally followed by
 one UI status row in a measured form: the Claude 2.1.288 padded integer
 `tokens` row or its `globalVersion` / `latestVersion` auto-update row, or the
@@ -407,10 +408,10 @@ Codex and `read_response_frame(pane, socket)` for Claude. Both APIs use the
 same capture and composer classifier. The frame API also carries the Claude
 prompt row and visible styling for the second-read comparison.
 Disposition excludes archived redraws and the live composer. Keep the final
-marker visible until the controller records
-DONE. For an ambiguous offer, every resume before the publication receipt rechecks
-the exact preserved offer and current final marker, even after a recorded DONE
-or DECLINED. A delivered offer may use its recorded disposition on resume.
+marker visible until the controller records the choice. For an ambiguous
+offer, every resume before the publication receipt rechecks the exact
+preserved offer and current final marker, even after a recorded DONE,
+STAY or DECLINED. A delivered offer may use its recorded disposition on resume.
 The socket is pinned in private state and reused for observation and transport;
 server failure is not evidence that the pane disappeared. Recognized
 `codex mcp-server` and exact Nix `codex-desktop` `app-server --listen stdio://`

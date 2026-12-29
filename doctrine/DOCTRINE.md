@@ -297,7 +297,7 @@ Low context calls for compaction or an authorized pause.
 Retirement closes a session and preserves the agent's place on Ted's
 waiting list. Complete any work handoff first. Release mission processes
 and leases or record an accepted transfer with receipts before publication.
-DONE ends an assignment. It does not by itself establish acceptance.
+A `DONE` report alone establishes neither acceptance nor release.
 An explicit pause or stop can end an assignment while the work stays paused.
 
 The private shard belongs to that session. It lets Ted find the agent
