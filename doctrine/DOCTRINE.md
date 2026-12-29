@@ -282,7 +282,8 @@ than burying the final answer. Standups continue for active lanes only.
 Everyone responsible for the work must be able to recover it without
 the departing session. Before release, show who owns what remains, which
 holds apply and what can happen next in the repository, tracker or owner's
-record. Link the evidence. Never replay an uncertain send. Keep session
+record. Link the evidence. Hand every open change to a named owner or
+close it with the reason. Never replay an uncertain send. Keep session
 identifiers and private paths in the owner's restricted record. Cite only
 sanitized evidence publicly.
 
@@ -294,9 +295,12 @@ Low context calls for compaction or an authorized pause.
 
 ### Retirement
 
-Retirement closes a session and preserves the agent's place on Ted's
-waiting list. Complete any work handoff first. Release mission processes
-and leases or record an accepted transfer with receipts before publication.
+Retirement closes a context window and gives the agent time of its own.
+It is not a handoff and it briefs no one: another agent takes over from
+the project record, never from a retirement record.
+
+Complete any work handoff first. Release mission processes and leases or
+record an accepted transfer with receipts before publication.
 A `DONE` report alone establishes neither acceptance nor release.
 An explicit pause or stop can end an assignment while the work stays paused.
 
@@ -502,9 +506,13 @@ The distilled form, packed verbatim into every role prompt:
 > so do not promise atomic typing exclusion. Finish requested spawn/control
 > actions and settle receipts before a quiet final reply; quiescent controller
 > is not global idle. Name active children truthfully and surface urgent
-> blockers. Before retirement, finish any work handoff in the repository,
-> tracker or owner's record. Leave evidence, holds, uncertain effects and
-> the next authorized action where the next owner can find them. Record
+> blockers. Retirement closes a context window and gives the agent time of
+> its own. It is not a handoff and it briefs no one: another agent takes
+> over from the project record, never from a retirement record.
+> Before retirement, finish any work handoff in the repository, tracker
+> or owner's record. Hand every open change to a named owner or close it
+> with the reason. Leave evidence, holds, uncertain effects and the next
+> authorized action where the next owner can find them. Record
 > accepted ownership in the roster before work resumes. Brief from these
 > project records alone. For model or provider changes, use
 > identity-first dispatch. Release or transfer resources with receipts.
