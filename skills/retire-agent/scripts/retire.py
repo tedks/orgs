@@ -774,7 +774,7 @@ class Retirement:
         except (Stop, OSError, ValueError, TypeError, IndexError, KeyError):
             return False
 
-    def claude_final_reply(self):
+    def claude_final_reply(self, choice='DONE'):
         """Identify the current, complete reply from the pinned session's statusline path."""
         sid = self.state.get('native_session_id')
         binding = self.verify_native_session(sid)
@@ -867,7 +867,7 @@ class Retirement:
                     break
                 continue
             expected_uuid = attachment if attachment is not None else leaf
-            expected = [{'type': 'text', 'text': 'RETIRE-DONE-' + self.state['id']}]
+            expected = [{'type': 'text', 'text': 'RETIRE-' + choice + '-' + self.state['id']}]
             reply_uuid = row.get('uuid')
             message_id = message.get('id') if isinstance(message, dict) else None
             if (kind == 'assistant' and row.get('isSidechain') is False
@@ -972,11 +972,11 @@ class Retirement:
                          and self.claude_status_rendered(rows, position, prompt))
         if tail and not (codex_footer or claude_footer or claude_status):
             if not (getattr(self.args, 'attest_claude_footer', False) and agent == 'claude'
-                    and marker[1] == 'DONE' and prompt is not None):
+                    and marker[1] in ('DONE', 'STAY') and prompt is not None):
                 return None
-            reply = self.claude_final_reply()
+            reply = self.claude_final_reply(marker[1])
             again, current_prompt, _ = self.claude_response_frame()
-            if again != rows or current_prompt != prompt or self.claude_final_reply() != reply:
+            if again != rows or current_prompt != prompt or self.claude_final_reply(marker[1]) != reply:
                 raise Stop('Claude response changed between observations')
             previous = self.state.get('attested_claude_reply')
             if previous is not None and previous != reply:
@@ -1374,7 +1374,7 @@ class Retirement:
                     if disposition is None:
                         disposition = self.observe()  # Include the final polling interval.
                     if (getattr(self.args, 'attest_claude_footer', False)
-                            and disposition == 'DONE'
+                            and disposition in ('DONE', 'STAY')
                             and not (self.observed_claude_reply or self.state.get('attested_claude_reply'))):
                         raise Stop('unfamiliar Claude footer attestation could not be established')
                     self.state['disposition'] = disposition
@@ -1406,7 +1406,15 @@ class Retirement:
             with locked(self.common / 'retirement.lock'):  # Unique session publication.
                 data, content = self.validate_shard(shard)
                 new_reply = self.observed_claude_reply and not self.state.get('attested_claude_reply')
-                if new_reply:
+                if new_reply and self.state['disposition'] == 'STAY':
+                    # Publication only. Never install this UUID as an exit witness.
+                    if data['session_id'] != self.state['native_session_id']:
+                        raise Stop('attested reply and agent shard name different sessions')
+                    if self.claude_final_reply('STAY') != self.observed_claude_reply:
+                        raise Stop('attested Claude reply changed')
+                    self.audit('controller-attested-footer', disposition='STAY',
+                               reply_uuid=self.observed_claude_reply)
+                elif new_reply:
                     self.state['attested_claude_reply'] = self.observed_claude_reply
                 if self.state.get('attested_claude_reply'):
                     if data['session_id'] != self.state['native_session_id']:
@@ -1470,6 +1478,19 @@ class Retirement:
             if record['status'] == 'retired':
                 raise Stop('published retirement lacks a recorded exit request')
             choice = self.state.get('disposition')
+            # A newer STAY withdraws consent, including after a no-paste deferral.
+            # Save it so a redraw cannot restore the previous exit request.
+            if choice in ('DONE', 'DECLINED') and not self.ended() and self.observe() == 'STAY':
+                self.state['disposition'] = 'STAY'
+                self.state.pop('attested_claude_reply', None)
+                self.persist()
+                self.audit('exit-request-withdrawn', disposition='STAY')
+                choice = 'STAY'
+            if choice == 'STAY' and record['status'] == 'pending-exit':
+                # A previous deferral is no longer an outstanding exit request.
+                record.update(status='handoff-verified', exit='not-attempted')
+                receipt = self.records / self.state['handoff_receipt']
+                self.publish_receipt(receipt, save(receipt, record), session_id)
             if (self.state.get('offer', {}).get('marker_requests_exit') is not True
                     or choice not in ('DONE', 'DECLINED')):
                 # A controller-attested Claude reply already includes an exit choice.

@@ -315,8 +315,14 @@ def terminal(directory, mode):
                 history = '• Assistant output cleared.\r\n'
                 cleared.unlink()
                 draw()
+            later_stay = directory / 'later-stay'
+            if later_stay.exists():
+                history = '● RETIRE-STAY-' + event + '\r\n'
+                later_stay.unlink()
+                draw()
             later_exit = directory / 'later-exit'
             if later_exit.exists():
+                footer_rows = None
                 history = '● RETIRE-EXIT-' + event + '\r\n'
                 later_exit.unlink()
                 draw()
@@ -2837,6 +2843,47 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.observed()['pastes'], 1)
         self.assertEqual(self.observed()['exit_enters'], 1)
 
+    def change_to_stay(self, path, state, *args):
+        (self.directory / 'later-stay').touch()
+        self.wait_for(lambda: 'RETIRE-STAY-' + state['id'] in
+                      self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        result = self.invoke('--resume', str(path), *args)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.state()[1]['disposition'], 'STAY')
+        self.assertNotIn('exit', self.state()[1])
+        (self.directory / 'human-cleared-history').touch()
+        self.wait_for(lambda: 'RETIRE-STAY' not in self.command(*self.tmux, 'capture-pane', '-p', '-t', self.pane))
+        self.assertEqual(self.invoke('--resume', str(path)).returncode, 2)
+        self.assertEqual(self.observed().get('exit_enters', 0), 0)
+        self.request_exit_on_published_event(path, self.state()[1])
+
+    def test_stay_replaces_done_after_rejected_push(self):
+        self.actor('push-reject')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        self.assertEqual(state['disposition'], 'DONE')
+        (self.directory / 'remote.git' / 'hooks' / 'pre-receive').unlink()
+        self.change_to_stay(path, state)
+
+    def test_stay_cancels_deferred_exit(self):
+        self.actor('codex-exit-draft')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        self.assertEqual(state['exit']['status'], 'deferred')
+        self.command(*self.tmux, 'send-keys', '-t', self.pane, 'C-u')
+        self.change_to_stay(path, state, '--retry-deferred', 'exit')
+
+    def test_stay_after_decline_on_caller_resume(self):
+        self.actor('decline')
+        self.assertEqual(self.invoke().returncode, 2)
+        path, state = self.state()
+        data = shard_data(state['id'], state['identity'])
+        data.update(author='caller', declined=True, provenance='agent declined',
+                    caller_authored='written by lead on behalf of the session; Ted may resume it',
+                    exact_resume_command='codex resume ' + FIXTURE_SESSION)
+        path.with_suffix('.shard').write_text(json.dumps(data))
+        self.change_to_stay(path, state, '--caller-shard')
+
     def test_publish_and_stay_then_request_exit(self):
         self.actor('stay')
         result = self.invoke()
@@ -4201,6 +4248,31 @@ class Tests(unittest.TestCase):
                  'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'RETIRE-' + disposition + '-' + state['id']}]}}
         transcript.write_text(json.dumps(reply) + '\n')
         return path, transcript, reply
+
+    def test_attested_stay_publishes_without_exit(self):
+        path, _, reply = self.unrecognized_claude_footer('STAY')
+        result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        state = self.state()[1]
+        self.assertEqual(state['disposition'], 'STAY')
+        self.assertNotIn('attested_claude_reply', state)
+        self.assertNotIn('exit', state)
+        ledger = [json.loads(line) for line in path.with_suffix('.jsonl').read_text().splitlines()]
+        self.assertTrue(any(row.get('reply_uuid') == reply['uuid'] and row.get('disposition') == 'STAY'
+                            for row in ledger))
+        self.request_exit_on_published_event(path, state)
+
+    def test_attested_stay_rechecks_reply_before_publication(self):
+        path, transcript, reply = self.unrecognized_claude_footer('STAY')
+        before = "                data, content = self.validate_shard(shard)\n"
+        changed = json.dumps(dict(reply, uuid=str(uuid.uuid4()))) + '\n'
+        after = before + f"                Path({str(transcript)!r}).write_text({changed!r})\n"
+        with patch.dict(os.environ, {'RETIRE_TEST_SCRIPT': str(self.instrument(before, after))}):
+            result = self.invoke('--resume', str(path), '--attest-claude-footer')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('attested Claude reply changed', result.stderr)
+        self.assertNotIn('handoff_receipt', self.state()[1])
+        self.assertNotIn('exit', self.state()[1])
 
     def test_claude_footer_attestation_cannot_override_stay(self):
         path, _, reply = self.unrecognized_claude_footer('STAY')

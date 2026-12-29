@@ -28,7 +28,9 @@ publication. `RETIRE-DECLINED-<event>` declines writing the shard and
 requests exit after the caller publishes it. An older publication-only
 offer carries no exit request. Use the same later exit reply, unless the
 controller has already attested a DONE reply under the Claude footer rule.
-That rule never authorizes exit for a STAY reply.
+That rule never authorizes exit for a STAY reply. Before acting on a saved
+DONE or DECLINED, check for a later STAY on the same event. Record the
+withdrawal even on a deferred retry. Only a fresh EXIT can then request exit.
 The marker must be
 the agent's entire final reply, without prose before or after it. The terminal
 must show that marker as the final assistant block; trailing continuation text
@@ -107,7 +109,7 @@ on ordinary observation. The controller may attest a cosmetic suffix for
 an existing ordinary Claude retirement with `--attest-claude-footer` on
 resume. This requires an already delivered offer or its preserved positive
 paste/Enter evidence, and the original process and native session binding.
-Two observations must agree on the visible final DONE marker, composer
+Two observations must agree on the visible final DONE or STAY marker, composer
 boundary, and the native reply UUID. The statusline snapshot identifies the
 session transcript. Its final main-conversation assistant message must have
 ended its turn with exactly the event marker. Its native message ID ties
@@ -116,9 +118,10 @@ same-session cost, owner, latch and route records, and checks that any
 last-prompt leaf names either the reply or a main-conversation prompt snapshot
 that directly follows it. An unsupported or incomplete tail leaves this route
 pending. The private event records the reply UUID after validating the original
-agent-authored shard and rechecks it at publication
-and before exit, including on a subsequent resume. The sender checks it again
-before typing and before Enter. The private publication and process-end
+agent-authored shard and rechecks it at publication. A STAY witness applies
+only to that publication attempt. If it fails, repeat the attestation on
+the same event. For DONE, recheck the witness before exit, including on
+resume. The sender checks it again before typing and before Enter. The private publication and process-end
 checks apply throughout.
 The controller never accepts a reported alternate shard path.
 

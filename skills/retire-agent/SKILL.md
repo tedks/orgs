@@ -157,7 +157,8 @@ styled capture, keeps the transaction pending.
 
 Verify first, read-only: the installed skill contains the recognizer fix; the
 pane is the one recorded in the state; a capture from the marker down shows the
-exact `RETIRE-DONE-<event>` as the final assistant block, followed only by a
+exact `RETIRE-DONE-<event>` or `RETIRE-STAY-<event>` as the final
+assistant block, followed only by a
 recognized suffix row; and the state has no `handoff_receipt` while
 `<event>.shard` sits beside it. Then run once:
 `scripts/retire.sh %PANE --resume STATE`.
@@ -166,7 +167,7 @@ Forbidden: `--retry-deferred offer`, `--caller-shard` (an agent shard
 exists), hand-editing state or the shard, and pasting into the pane. If it
 still ends `DONE not observed` and only footer recognition failed, the
 assigned controller may use the following alternative in an ordinary Claude
-retirement. First establish that the agent chose exit, the agent-authored
+retirement. First establish the agent’s choice, that the agent-authored
 shard exists, and owned work and resources are checkpointed or transferred.
 Record the recovery command and the reason for using alternate evidence.
 An explicit no-contact or post-marker input hold from the owner takes
@@ -174,16 +175,17 @@ precedence. Write future orders so a cosmetic mismatch alone does not impose
 such a hold.
 
 Run `scripts/retire.sh %PANE --retire --resume STATE --attest-claude-footer`.
-By supplying the flag, the controller attests to the voluntary exit choice
-and that the extra rows are UI. A publication-only marker does not authorize
-the controller to supply the flag. Use it while the original event is still
+The controller attests that the extra rows are UI. For DONE it must also
+confirm the agent chose exit. STAY permits publication only. After STAY,
+a separate EXIT reply on the published event is required to leave.
+Use the flag while the original event is still
 awaiting observation, before a completion or publication has been recorded.
 The tool must independently
 see the same event marker on screen and in the bound Claude session's final
 reply. The suffix and composer boundary must stay stable across both samples. For example, an unfamiliar token-count row with that evidence can
 proceed. A different process in the same pane, a changed reply, or an
 active draft means the sender has no authority to submit exit. The private
-transaction confirms the remote commit. The sender rechecks the bound reply
+transaction confirms the remote commit. For an attested DONE, the sender rechecks the bound reply
 before typing the exit command and again before submitting it.
 If the original agent shard is missing, preserve the pending event and resume
 attestation only after recovering the original shard. If the bound final reply
