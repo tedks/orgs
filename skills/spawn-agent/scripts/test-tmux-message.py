@@ -1542,6 +1542,101 @@ class PasteJournalTests(unittest.TestCase):
         pending = patch.object(m.tempfile, 'tempdir', temp.name)
         pending.start()
         self.addCleanup(pending.stop)
+        native = patch.object(m, 'native_log', return_value=None)
+        self.bound = native.start()
+        self.addCleanup(native.stop)
+
+    def log(self, provider='codex'):
+        log = self.root / 'events'
+        log.write_bytes(b'{}\n')
+        self.bound.return_value = (provider, 'sample', log, 10, '123', 'boot')
+        return log
+
+    @staticmethod
+    def append(log, text):
+        with log.open('a') as out:
+            out.write(json.dumps({'type': 'event_msg', 'payload': {
+                'type': 'user_message', 'message': text}}) + '\n')
+
+    def test_transcript_confirms_without_any_screen_receipt(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        keys = t.keys
+        def submit(*args):
+            keys(*args)
+            if t.submitted:
+                self.append(log, t.submitted)
+        t.keys = submit
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, result['evidence'], t.actions),
+                         (0, 'receiver-transcript', ['paste', 'Enter']))
+
+    def test_repeat_reconciles_late_transcript_before_input(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, t.actions), (3, ['paste', 'Enter']))
+        self.append(log, t.submitted)
+        retry = Terminal()
+        code, proof = self.send(retry, '--retry-id', result['message_id'])
+        self.assertEqual((code, proof['evidence'], retry.actions),
+                         (0, 'receiver-transcript', []))
+
+    def test_retry_keeps_identifier_and_rechecks_after_wait(self):
+        log = self.log()
+        for late in (True, False):
+            t = Terminal(delayed=100)
+            code, result = self.send(t, '--identify')
+            self.assertEqual(code, 3)
+            retry = Terminal()
+            if late:
+                sample = retry.frame
+                def frame():
+                    if not retry.frames:
+                        self.append(log, t.submitted)
+                    return sample()
+                retry.frame = frame
+            code, proof = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual((code, proof['message_id']), (0, result['message_id']))
+            self.assertEqual(retry.actions, [] if late else ['paste', 'Enter'])
+            if not late:
+                self.assertEqual(t.submitted, retry.submitted)
+
+    def test_partial_replaced_or_changed_transcript_never_authorizes_retry(self):
+        for action in ('rotate', 'partial', 'session', 'truncated', 'changed', 'invalid'):
+            log = self.log()
+            t = Terminal(delayed=100)
+            code, result = self.send(t, '--identify')
+            self.assertEqual(code, 3)
+            if action == 'rotate':
+                log.rename(log.with_suffix('.old'))
+                log.write_text('{}\n')
+            elif action == 'session':
+                self.bound.return_value = ('codex', 'other', log, 10, '123', 'boot')
+            elif action == 'changed':
+                self.append(log, t.submitted + ' changed')
+            else:
+                log.write_bytes({'truncated': b'', 'partial': b'{}\n{', 'invalid': b'{}\nx\n'}[action])
+            retry = Terminal()
+            code, detail = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-unconfirmed', []))
+
+    def test_only_matching_new_native_user_text_counts(self):
+        log = self.log('claude')
+        text = '[msg sample | handle once] hello'
+        event = {'sessionId': 'sample', 'type': 'user',
+                 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
+        log.write_text(json.dumps(event) + '\n')
+        baseline = m.transcript({})
+        with log.open('a') as out:
+            for change in (dict(isSidechain=True), dict(type='assistant'), dict(isMeta=True),
+                           dict(sessionId='elsewhere'), dict(isCompactSummary=True),
+                           dict(message={'role': 'user', 'content': [{'type': 'tool_result', 'text': text}]})):
+                out.write(json.dumps(event | change) + '\n')
+        self.assertEqual(m.transcript({}, baseline, text), 'absent')
+        with log.open('a') as out:
+            out.write(json.dumps(event) + '\n')
+        self.assertEqual(m.transcript({}, baseline, text), 'received')
 
     def send(self, terminal, *options):
         sender_type = m.Sender

@@ -1008,7 +1008,7 @@ class PasteJournal:
                         attempts.append(path)
         return sorted(attempts)
 
-    def prepare(self, tmux, payload):
+    def prepare(self, tmux, payload, message_id=None):
         path = self.root / (self.receiver_key(tmux) + "-" + uuid.uuid4().hex)
         path.mkdir(mode=0o700)
         record = {"version": 1, "id": path.name, "created_ns": time.time_ns(),
@@ -1016,6 +1016,8 @@ class PasteJournal:
                   "sender": {"uid": os.getuid(), "pid": os.getpid(), "parent_pid": os.getppid(),
                              "tmux": os.environ.get("TMUX"), "pane": os.environ.get("TMUX_PANE")},
                   "pending_file": str(path / "message")}
+        if message_id is not None:
+            record["message_id"] = message_id
         try:
             self.write_record(path, "attempt", record)
             write_private(path / "message", payload.encode("utf-8"))
@@ -1113,6 +1115,119 @@ class PasteJournal:
             self.purge_resolved_payload(path)
 
 
+def native_log(receiver):
+    """Resolve only the selected pane's foreground client, never the newest log."""
+    native = Path(__file__).resolve().parents[2] / "_shared" / "native"
+    sys.path.insert(0, str(native))
+    try:
+        import harness_identity
+        import codex_status
+        import session_binding
+    finally:
+        sys.path.pop(0)
+    root = Path("/proc") / str(int(receiver["pane_pid"]))
+    # stat field 8 is the foreground process group. Require its leader to
+    # be the client itself, with the selected pane's actual terminal.
+    fg = int((root / "stat").read_text().rsplit(")", 1)[1].split()[5])
+    if fg <= 1 or os.readlink(f"/proc/{fg}/fd/0") != receiver["pane_tty"]:
+        return None
+    ident = harness_identity.discover(fg)
+    if (ident.pid != fg or ident.pane != receiver["pane_id"]
+            or ident.socket != receiver["socket_path"]):
+        return None
+    if ident.harness == "codex":
+        if not harness_identity.codex_terminal_process(ident):
+            return None
+        data = codex_status.read_codex_status(fg, max_bytes=65536)
+        if data.get("state") != "observed":
+            return None
+        sid, path = data["session_id"], Path(data["rollout_path"])
+    else:
+        data = session_binding.observe_native_session("claude", ident)
+        if data.get("state") != "observed":
+            return None
+        sid = data["session_id"]
+        with (Path(data["status_dir"]) / (sid + ".status.json")).open("rb") as stream:
+            snapshot = json.loads(stream.read(1024 * 1024))
+        path = Path(snapshot["transcript_path"])
+        if snapshot["session_id"] != sid or path.name != sid + ".jsonl":
+            return None
+    if not path.is_absolute() or not harness_identity.same_process(ident):
+        return None
+    return ident.harness, sid, path, ident.pid, ident.starttime, ident.boot_id
+
+
+def native_user_text(provider, sid, event):
+    """Exclude tool output, quoted assistant text and historical summaries."""
+    if provider == "codex":
+        payload = event.get("payload")
+        if (event.get("type") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") == "user_message"):
+            return payload.get("message")
+    elif (provider == "claude" and event.get("type") == "user"
+          and event.get("sessionId") == sid and not event.get("isMeta")
+          and not event.get("isSidechain") and not event.get("isCompactSummary")):
+        message = event.get("message")
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            if (isinstance(content, list) and len(content) == 1
+                    and isinstance(content[0], dict) and content[0].get("type") == "text"):
+                return content[0].get("text")
+    return None
+
+
+def transcript(receiver, baseline=None, payload=None):
+    """Pin an append boundary, or return received/absent/None (uncertain).
+
+    Keep the cursor and a digest only. No transcript paths, session metadata
+    or conversation text enter the message record.
+    """
+    try:
+        bound = native_log(receiver)
+        if bound is None:
+            return None
+        provider, sid, path, *_ = bound
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                return None
+            end = info.st_size
+            offset = end if baseline is None else baseline["offset"]
+            if type(offset) is not int or not 0 <= offset <= end or end - offset > 8 * 1024 * 1024:
+                return None
+            stream.seek(max(0, offset - 128))
+            tail = stream.read(min(128, offset))
+            if offset and not tail.endswith(b"\n"):
+                return None
+            identity = [*bound, info.st_dev, info.st_ino]
+            key = hashlib.sha256(json.dumps(identity, default=str).encode() + tail).hexdigest()
+            if baseline is None:
+                return {"offset": offset, "key": key}
+            if baseline != {"offset": offset, "key": key}:
+                return None
+            raw = stream.read(end - offset)
+            if len(raw) != end - offset or raw and not raw.endswith(b"\n"):
+                return None
+            found = False
+            for line in raw.splitlines():
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    return None
+                text = native_user_text(provider, sid, event)
+                if isinstance(text, str) and text.startswith(payload.split("]", 1)[0] + "]"):
+                    if text.rstrip("\n") != payload.rstrip("\n"):
+                        return None
+                    found = True
+            if os.fstat(fd).st_size != end or native_log(receiver) != bound:
+                return None
+            return "received" if found else "absent"
+    except (OSError, ImportError, RuntimeError, KeyError, TypeError, IndexError, ValueError, RecursionError):
+        return None
+
+
 MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -1121,6 +1236,7 @@ class Message:
 
     def __init__(self, journal, tmux, payload, retry_id):
         self.id = retry_id or uuid.uuid4().hex
+        self.tmux = tmux
         self.payload = f"[msg {self.id} | handle once] {payload}"
         self.retry = retry_id is not None
         directory = journal.root / "messages"
@@ -1159,8 +1275,32 @@ class Message:
         if self.record.get("receipt") in ("submitted", "queued"):
             return {"status": "delivered", "receipt": self.record["receipt"],
                     "enters": 0, "input_method": "none", "evidence": "prior-receipt"}
-        if self.retry:
-            raise DeliveryError("message-unconfirmed")
+        if self.retry and "cursor" in self.record:
+            state = self.observe()
+            if state == "received":
+                result = {"status": "delivered", "receipt": "submitted", "enters": 0,
+                          "input_method": "none", "evidence": "receiver-transcript"}
+                self.accepted(result)
+                return result
+            if state != "absent":
+                raise DeliveryError("message-unconfirmed")
+        return None
+
+    def observe(self):
+        cursor = self.record.get("cursor")
+        if not isinstance(cursor, dict):
+            return None
+        state = transcript(self.tmux.receiver, cursor, self.payload)
+        self.tmux.check_receiver()
+        return state
+
+    def before_input(self):
+        # Reconcile again after waiting for the lock and composer. Keep the
+        # original offset across retries so late arrivals remain visible.
+        if "cursor" in self.record:
+            return self.prior()
+        self.record["cursor"] = transcript(self.tmux.receiver)
+        self.save()
         return None
 
 
@@ -1177,6 +1317,7 @@ class Sender:
         self.typed = getattr(options, "typed_command", False)
         self.verify_compact = getattr(options, "verify_compact", False)
         self.journal = journal
+        self.message = None
         self.attempt = None
         self.blocking_attempt = None
         self.codex_fallback_footer = None
@@ -1311,7 +1452,7 @@ class Sender:
 
     def deliver(self):
         result = self._deliver()
-        result["input_method"] = "typed" if self.typed or getattr(self.o, "literal_exit", False) else "paste"
+        result.setdefault("input_method", "typed" if self.typed or getattr(self.o, "literal_exit", False) else "paste")
         return result
 
     def type_payload(self):
@@ -1439,12 +1580,16 @@ class Sender:
                 raise DeliveryError("unsupported-agy-task")
         if self.journal is not None and not (self.typed or getattr(self.o, "literal_exit", False)):
             try:
-                self.attempt = self.journal.prepare(self.tmux, self.payload)
+                self.attempt = self.journal.prepare(self.tmux, self.payload, self.message.id if self.message else None)
             except OSError as error:
                 raise DeliveryError("attempt-state-unavailable") from error
         literal = getattr(self.o, "literal_exit", False)
         if literal:
             self.verify_literal_exit()
+        if self.message:
+            prior = self.message.before_input()
+            if prior:
+                return prior
         # One final sample catches input beginning just after the stable period.
         before, check = self.sample()
         if (check.fingerprint() != inp.fingerprint()
@@ -1496,13 +1641,19 @@ class Sender:
         evidence_since = None
         last_enter = None
         input_disappeared = False
-        max_enters = 1 if literal or self.agy else 2
+        max_enters = 1 if literal or self.agy or self.message else 2
+        next_probe = start
         accepted_forms = {self.agy_text if self.agy else normalized(self.payload)}
         while self.clock() < deadline:
             frame, current = self.sample()
             now = self.clock()
             if now >= deadline:
                 break
+            if self.message and self.enters and now >= next_probe:
+                next_probe = now + 1
+                if self.message.observe() == "received":
+                    return {"status": "delivered", "receipt": "submitted", "enters": self.enters,
+                            "evidence": "receiver-transcript"}
             receipt = records(frame, current, archived_codex_status=self.codex_fallback_footer)
             if self.diagnostic is not None:
                 self.diagnostic.predicate("receipt_new", False)
@@ -1737,6 +1888,9 @@ def main():
         print("message IDs cannot retry controls", file=sys.stderr)
         return 1
     identify = (o.identify or o.retry_id is not None) and not control
+    if identify and re.match(r"^\[msg [0-9a-f]{32} \| handle once\]", payload):
+        print("use the original message bytes with --retry-id", file=sys.stderr)
+        return 1
     message = None
     diagnostic_file = None
     if o.diagnostic_file is not None:
@@ -1774,6 +1928,7 @@ def main():
                 message = Message(sender.journal, tmux, payload, o.retry_id)
                 result = message.prior()
                 if result is None:
+                    sender.message = message
                     sender.payload = message.payload
                     sender.agy_text = message.payload.removesuffix("\n")
                     result = deliver_locked(sender)
