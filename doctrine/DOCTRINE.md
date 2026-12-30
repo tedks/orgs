@@ -273,14 +273,17 @@ and any stranded-paste record privately. Never clear, overwrite or blindly
 repaste. Resolve the attempt only with independent evidence. Keep unfinished
 human text and keys out of records. Screen inspection has races;
 bindings must state their limits and cannot promise atomic typing exclusion.
-Verify the exact message in the receiver's transcript, submitted history
-or an explicit queue. A receipt proves delivery only. A single Enter may
-submit a verified unsent paste from this attempt with no unrelated input
-or modal. Never replay an uncertain send by hand. For identified retries,
-use only `--retry-id` with the original identifier, target and bytes. After
-a possible Enter this only checks for confirmation. Check prior disposition
-before acting. If you already handled the identifier, acknowledge the repeat
-without redoing the task.
+Verify the exact message in the receiver's transcript, submitted history or
+an explicit queue. A receipt proves delivery only. Never replay an uncertain
+send by hand. Retry an identified message only through
+`tmux-message send TARGET --retry-id ID` with the original identifier,
+target and bytes. If anyone, including the helper, may have pressed Enter,
+only check for confirmation.
+Otherwise one Enter may submit a verified unsent paste from
+this attempt with no unrelated input or modal. As recipient, check prior
+disposition before acting. If you already handled the identifier,
+acknowledge the repeat without redoing the task. This includes work still in
+progress.
 The binding owns implementation, backoff values and receipt mechanisms.
 
 Complete requested spawn/control actions and resolve their receipts before a
@@ -542,14 +545,18 @@ The distilled form, packed verbatim into every role prompt:
 > Ambiguous input after paste means stop. Preserve the outgoing payload and
 > any unresolved attempt privately. Never clear, overwrite or blindly repaste.
 > A pending file alone never authorizes replay. Keep unfinished human input out of records.
-> Verify the exact message in the receiver's transcript, submitted history
-> or an explicit queue. A receipt proves delivery only. One Enter may submit
-> a verified unsent paste from this attempt with no unrelated input or modal.
-> Never replay an uncertain send by hand. For identified retries, use only
-> `--retry-id` with the original identifier, target and bytes. After a possible
-> Enter this only checks for confirmation. Check prior disposition before
-> acting. If you already handled the identifier, acknowledge the repeat
-> without redoing the task. Screen polling has races,
+> Verify the exact message in the receiver's transcript, submitted history or
+> an explicit queue. A receipt proves delivery only. Never replay an uncertain
+> send by hand. Retry an identified message only through
+> `tmux-message send TARGET --retry-id ID` with the original identifier,
+> target and bytes. If anyone, including the helper, may have pressed Enter,
+> only check for confirmation.
+> Otherwise one Enter may submit a verified unsent paste from
+> this attempt with no unrelated input or modal. As recipient, check prior
+> disposition before acting. If you already handled the identifier,
+> acknowledge the repeat without redoing the task. This includes work still in
+> progress.
+> Screen polling has races,
 > so do not promise atomic typing exclusion. Finish requested spawn/control
 > actions and settle receipts before a quiet final reply; quiescent controller
 > is not global idle. Name active children truthfully and surface urgent

@@ -20,7 +20,7 @@ that's the portability claim the cold-start audit tests.
 | Deterministic fan-out (enumerated sprint, fixed task list) | `Workflow` tool for explicitly authorized mechanical helper tasks. Dispatch named assignments through the interactive route. Decomposition and redirection stay with the live lead. |
 | Team isolation | git worktrees per team/branch (bare-repo layout); packing lists via prompt assembly |
 | Work handoff | Follow [work handoff](../doctrine/ROLES.md#work-handoff-any-hat). Brief from the project record. For a model or provider change, verify the live target before briefing and refer any tier mismatch to the CTO. |
-| Harness self-control | Where registered, `harness-control` exposes `self_compact` and `self_exit` with recorded checkpoints. A scheduled request proves neither completion nor consent. Follow the retirement protocol for exit. |
+| Harness self-control | Where registered, `harness-control` exposes `self_compact` and `self_exit` with recorded checkpoints. A scheduled request proves neither completion nor consent. Registration alone does not authorize self-exit. Follow the retirement protocol. |
 | Codex seat sessions | `codex exec resume <id> -` (append, single writer) / `codex exec fork <id> -` (non-mutating branch) |
 | agy seat sessions | `--conversation <id>` headless; ids via `--log-file` scrape or `~/.gemini/antigravity-cli/conversations/` |
 
@@ -80,9 +80,10 @@ resources and empty childless shells, preserving active work and evidence.
 - Save durable state before compaction. When using `self_compact`, supply
   the checkpoint path and receipt, then end the turn. Without self-control,
   send `COMPACT ME` so a peer can deliver bare `/compact` over `tmux-message`.
-  Confirm the compaction event. Reconcile any pending request before
-  switching routes. Peer commands remain limited to bare compaction and
-  exit. Deliver any peer focus text separately as an ordinary message.
+  The worker on resumption or the delivering peer confirms the compaction
+  event. The coordinator reconciles pending requests before switching routes.
+  Peer commands remain limited to bare compaction and exit. Send any peer
+  focus text separately as an ordinary message.
 - Readiness is an event-driven table the coordinator keeps from `LANDED`, `BLOCKED` and `NEEDS RULING` messages, so a readiness report is a file read, not a reconstruction.
 - Complete any work handoff before retirement. A successful private shard
   push places the session on Ted's waiting list. The agent's time comes

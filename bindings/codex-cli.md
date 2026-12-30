@@ -25,9 +25,9 @@ this document.
 | Standup heartbeat | Event-driven only. No scheduler for Codex lanes exists today, so a standup is a message the coordinator sends when an event or its own cadence calls for one. Do not claim a timer that is not running. |
 | Deterministic fan-out | Dispatch named assignments to interactive sessions briefed from a file. Use bounded subagents for explicitly authorized internal helper tasks. |
 | Team isolation | Git worktrees per team or branch (bare-repo layout); packing lists via prompt assembly. |
-| Compaction | Bare `/compact` delivered into the pane by a peer over `tmux-message`, after durable state is saved. `/compact` takes no inline argument; step-specific focus goes through the `experimental_compact_prompt_file` config override, as the fork launcher does. Completion is a new compaction record or a visible `Context compacted` event. `remote_compaction = true` is set in config, but 0.157.1 warns at startup that `features.remote_compaction` is ignored, so it has no effect. |
+| Compaction | Save state and use checkpointed `self_compact` where available. Otherwise a peer sends bare `/compact` over `tmux-message`. Reconcile pending requests before switching routes. The fork launcher sets `experimental_compact_prompt_file` at launch. A live `/compact` takes no inline argument. Completion is a new compaction record or a visible `Context compacted` event. `remote_compaction = true` is set in config, but 0.157.1 warns at startup that `features.remote_compaction` is ignored, so it has no effect. |
 | Work handoff | Follow [work handoff](../doctrine/ROLES.md#work-handoff-any-hat). Brief from the project record. For a model or provider change, verify the live target before briefing and refer any tier mismatch to the CTO. |
-| Harness self-control | Where registered, `harness-control` exposes `self_compact` and `self_exit` with recorded checkpoints. A scheduled request proves neither completion nor consent. Follow the retirement protocol for exit. |
+| Harness self-control | Where registered, `harness-control` exposes `self_compact` and `self_exit` with recorded checkpoints. A scheduled request proves neither completion nor consent. Registration alone does not authorize self-exit. Follow the retirement protocol. |
 | Skills | In this repo, `.agents/skills` aliases `.claude/skills`; its entries resolve to this checkout's `skills/` directory. Use the local commands described in `AGENTS.md`. Global installed skills remain available for other tasks. |
 | Trust | `[projects."<path>"] trust_level = "trusted"` in `~/.codex/config.toml`. An interactive spawn into an untrusted directory stops at a trust prompt; never answer it with a task's Enter (modal behavior **unverified** for this document; the `codex exec` refusal is documented in `council-review`). |
 | Sessions and resume | Rollouts are JSONL under `~/.codex/sessions/YYYY/MM/DD/rollout-<timestamp>-<uuid>.jsonl`. Resume interactively with `codex resume <id>`, headless with `codex exec resume <id> -` (the `-` reads the prompt from stdin). Record the id in the roster at spawn. |
@@ -96,9 +96,10 @@ resources and empty childless shells, preserving active work and evidence.
 - Save durable state before compaction. When using `self_compact`, supply
   the checkpoint path and receipt, then end the turn. Without self-control,
   send `COMPACT ME` so a peer can deliver bare `/compact` over `tmux-message`.
-  Confirm the compaction event. Reconcile any pending request before
-  switching routes. Peer commands remain limited to bare compaction and
-  exit. Deliver any peer focus text separately as an ordinary message.
+  The worker on resumption or the delivering peer confirms the compaction
+  event. The coordinator reconciles pending requests before switching routes.
+  Peer commands remain limited to bare compaction and exit. Send any peer
+  focus text separately as an ordinary message.
 - Complete any work handoff before retirement. A successful private shard
   push places the session on Ted's waiting list. The agent's time comes
   when Ted drains the list. Verify publication before exit. Only if the
