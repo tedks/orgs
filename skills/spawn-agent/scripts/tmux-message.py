@@ -89,6 +89,7 @@ class Frame:
     width: int = 0
     height: int = 0
     command: str = ""
+    cursor_moved: bool = False
 
 
 @dataclass
@@ -845,6 +846,9 @@ class Tmux:
         # notice. Only capture is allowed after death, never key delivery.
         self.check_receiver(allow_dead=True)
         values = before.split(":", 5)
+        if (before != after and len(values) == 6 and values[4] == "0"
+                and values[2:] == after.split(":", 5)[2:]):
+            return Frame("", -1, -1, cursor_moved=True)
         if before != after or len(values) != 6 or values[4] != "0":
             return Frame("", -1, -1)
         raw = "\n".join(history.splitlines()[-int(values[3]):]) + "\n"
@@ -1354,14 +1358,17 @@ class Sender:
             return inp.kind == "text" and inp.text == self.payload
         return paste_evidence(inp, self.payload)
 
-    def sample(self):
+    def sample(self, *, awaiting_paste=False):
         frame = self.tmux.frame()
         inp = composer(frame,
                        self.payload if self.pasted and self.codex_fallback_footer else None,
                        self.codex_fallback_footer)
         # A matching label in a replacement menu is not our paste. Once we
         # have established a box, never downgrade to unboxed input evidence.
-        if self.codex_box_width is not None:
+        # The paste itself can move the cursor during capture. That discarded
+        # sample supplies no evidence. Wait within the render deadline only
+        # until the first match. Never relax the final check before Enter.
+        if self.codex_box_width is not None and not (awaiting_paste and frame.cursor_moved):
             if not inp.bordered or frame.width != self.codex_box_width:
                 raise DeliveryError("unsupported-layout", 3 if self.pasted else 2)
         if self.agy:
@@ -1664,7 +1671,7 @@ class Sender:
         next_probe = start
         accepted_forms = {self.agy_text if self.agy else normalized(self.payload)}
         while self.clock() < deadline:
-            frame, current = self.sample()
+            frame, current = self.sample(awaiting_paste=owned is None)
             now = self.clock()
             if now >= deadline:
                 break

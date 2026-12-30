@@ -358,6 +358,52 @@ def bordered(text=None, *, history='', width=80, cursor=2):
 
 
 class BorderedComposerTests(unittest.TestCase):
+    def test_busy_collapsed_paste_during_cursor_redraw(self):
+        for receipt in ('submitted', 'queued', 'moving', 'resize', 'mode', 'late'):
+            with self.subTest(receipt=receipt):
+                t = Terminal(payload='word ' * 282 + 'ok')
+                samples = 0
+
+                def capture():
+                    nonlocal samples
+                    marker = '[Pasted Content 1412 chars]' if t.draft else None
+                    f = bordered(marker, width=190, cursor=29 if marker else 2)
+                    working = ('• Working (49m · esc to interrupt) · 2 background terminals running'
+                               ' · /ps to view · /stop to close\n')
+                    raw = working + f.raw.replace('Model · Context 42% left · branch',
+                                                  'GPT-6.3 Astra · Context 8% left · branch · Main [default]')
+                    if marker:
+                        raw = raw.replace('← for agents · ? for shortcuts', 'tab to queue message')
+                    if t.enters:
+                        prefix = ('• Messages to be submitted after next tool call\n  ↳ '
+                                  if receipt == 'queued' else '› ')
+                        rows = [t.payload[i:i + 180] for i in range(0, len(t.payload), 180)]
+                        raw = prefix + '\n  '.join(rows) + '\n\n• Received\n\n' + raw
+                    raw = '\n' * (99 - raw.count('\n')) + raw
+                    before = after = f'{f.x}:95:190:99:0:codex'
+                    if marker:
+                        samples += 1
+                        if receipt == 'moving' or samples == (2 if receipt == 'late' else 1):
+                            before = '2:95:190:99:0:codex'
+                            if receipt == 'resize':
+                                before = '2:95:189:99:0:codex'
+                            if receipt == 'mode':
+                                before = '2:95:190:99:1:codex'
+                    replies = iter((before, raw, after))
+                    transport = SimpleNamespace(pane=t.pane, run=lambda *args: next(replies),
+                                                check_receiver=lambda **kw: None)
+                    return m.Tmux.frame(transport)
+
+                t.frame = capture
+                if receipt in ('submitted', 'queued'):
+                    self.assertEqual(deliver(t)['receipt'], receipt)
+                    self.assertEqual(t.actions, ['paste', 'Enter'])
+                else:
+                    reason = 'paste-not-observed' if receipt == 'moving' else 'unsupported-layout'
+                    with self.assertRaisesRegex(m.DeliveryError, reason):
+                        deliver(t)
+                    self.assertEqual(t.actions, ['paste'])
+
     def test_unbordered_rotating_hint_keeps_legacy_behavior(self):
         hint = '\x1b[2mExplain this codebase\x1b[0m'
         old = m.Frame('› ' + hint + '\n\n  Model · Context 42% left\n', 2, 0, width=80)
