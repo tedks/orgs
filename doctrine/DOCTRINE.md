@@ -280,10 +280,9 @@ send by hand. Retry an identified message only through
 target and bytes. If anyone, including the helper, may have pressed Enter,
 only check for confirmation.
 Otherwise one Enter may submit a verified unsent paste from
-this attempt with no unrelated input or modal. As recipient, check prior
-disposition before acting. If you already handled the identifier,
-acknowledge the repeat without redoing the task. This includes work still in
-progress.
+this attempt with no unrelated input or modal. As recipient, if you have
+already handled a message's identifier, or are still working on it,
+acknowledge the repeat and do not start the task again.
 The binding owns implementation, backoff values and receipt mechanisms.
 
 Complete requested spawn/control actions and resolve their receipts before a
@@ -552,10 +551,9 @@ The distilled form, packed verbatim into every role prompt:
 > target and bytes. If anyone, including the helper, may have pressed Enter,
 > only check for confirmation.
 > Otherwise one Enter may submit a verified unsent paste from
-> this attempt with no unrelated input or modal. As recipient, check prior
-> disposition before acting. If you already handled the identifier,
-> acknowledge the repeat without redoing the task. This includes work still in
-> progress.
+> this attempt with no unrelated input or modal. As recipient, if you have
+> already handled a message's identifier, or are still working on it,
+> acknowledge the repeat and do not start the task again.
 > Screen polling has races,
 > so do not promise atomic typing exclusion. Finish requested spawn/control
 > actions and settle receipts before a quiet final reply; quiescent controller
