@@ -37,7 +37,9 @@ else:
     os.chdir(home)
 assert set(env) == {"HOME","PATH","LANG","SSL_CERT_FILE","XDG_CONFIG_HOME","XDG_STATE_HOME",
                     "XDG_DATA_HOME","XDG_CACHE_HOME"}
-os.execve(sys.executable, [sys.executable, *args[start:]], env)
+# Under an empty environment Python may not know its own executable.
+# Use the absolute program passed to the sandbox, as the real runner does.
+os.execve(args[start], args[start:], env)
 '''
 FIXTURE = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
