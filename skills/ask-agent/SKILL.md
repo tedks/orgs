@@ -60,36 +60,45 @@ Put all options before a positional prompt. Metered operator calls require an ex
 
 ### Formal Google reviewer
 
-Formal isolation is the default for metered agy calls, including existing
-unmarked `--agy-route key` and `--agy-route quota` calls. Use
-`--agy-reviewer` to make the intent explicit:
+Council reviews use only agy with `GEMINI_API_KEY` unset and the quota
+route. Metered agy still defaults to the isolated reviewer. Select it
+explicitly for council work. The deployer supplies the absolute profile
+executable and an owner-only regular file containing its resolved Nix
+store path. A missing or mismatched pin stops before startup. Never use
+PATH to select the quota reviewer.
 
 ```sh
-agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
+env -u GEMINI_API_KEY AGY_REVIEWER_BINARY="$profile_binary" AGY_REVIEWER_APPROVAL="$approval_file" \
+  agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
 ```
 
-The qualified agy 1.5.26 launcher supplies a dedicated frozen-diff rule in a
-generated workspace. Each fresh seat gets its own native home under
-`formal-review-v1/<policy-digest>/<seat-id>` in the ask-agent state directory.
-Warm resumes use only the native home linked by the verified conversation
-binding and prior receipt. Use the same state directory, model, and route.
+The quota preflight accepts stable 1.6.x releases starting at 1.6.5. Each
+invocation checks the version and the required command, settings, agent and
+streaming flags. It reads usage only in the separately provisioned private
+`formal-quota-v1` home under the ask-agent state directory. Both Gemini quota
+windows must have capacity. No quota result selects a key for this reviewer.
 
-Legacy unmetered headless calls require explicit `--agy-operator` to dispatch.
-Use it for ordinary project and global discovery and for resuming ordinary
-agy sessions. Direct native `agy` invocation retains its regular discovery.
+This preflight stops before inference. Leave the seat EMPTY until the
+following conditions are accepted and enforced together.
 
-Use `--agy-route key` only with explicit authorization. It uses the native
-Gemini API provider with the environment key. `quota` queries native account
-usage without the prompt or key. An exhausted quota can select the isolated
-key route. `--agy-route subscription` and a quota result selecting
-subscription leave the seat EMPTY until isolated native subscription
-authentication is qualified. Keep the formal state directory dedicated to the
-launcher. It verifies the generated workspace and known profile layout before
-starting a call. A warm resume refuses a missing or altered workspace, a
-damaged binding, or an older shared-profile session. When continuity is
-unavailable, record the reset and start with the whole frozen diff in a fresh
-seat. The private runtime cache and conversation store are owned by the qualified native
-binary and must remain under that profile's control.
+1. The account owner signs in privately in the isolated home and confirms
+   the existing subscription for that account. Require fresh positive quota,
+   an empty `modelProvider` and no key, proxy or alternate provider.
+2. In the same sitting the owner confirms AI credit overages are off in
+   Settings → Usage → Model Credits. Force `useG1Credits: false` on every
+   call. Neither quota nor the documented startup event independently
+   attests the billing account or effective overage setting. If independent
+   proof is required, keep the seat EMPTY.
+3. The launcher must select the dedicated frozen-diff rule with commands,
+   slash commands, MCP and inherited scopes disabled. Before writing any
+   prompt, require the native init event to report the expected workspace,
+   agent and model, strict permissions and exactly `tools: ["finish"]`.
+   Missing or additional tools fail closed.
+
+Never sign in for another person, copy credentials or try another route.
+The legacy explicitly keyed 1.5.26 profile
+remains separate and cannot qualify a 1.6 reviewer. Ordinary headless calls
+require `--agy-operator` for normal project and global discovery.
 
 ## Instructions
 

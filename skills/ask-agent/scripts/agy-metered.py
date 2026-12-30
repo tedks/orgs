@@ -22,6 +22,7 @@ SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SEAT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
+NIX_STORE = Path("/nix/store")
 REVIEW_HEAD = b"ref: refs/heads/review\n"
 
 
@@ -139,7 +140,7 @@ def reserve_session(root, sessions, sid, resume, binding, call):
         fcntl.flock(sessions, fcntl.LOCK_UN)
 
 
-def quota_route(blob, now):
+def quota_route(blob, now, *, subscription_only=False):
     if blob["status"] != "SUCCESS" or blob["command"]["name"] != "usage":
         raise Refused("unverified quota response")
     groups = [g for g in blob["command"]["data"]["groups"] if g["name"] == "Gemini Models"]
@@ -157,10 +158,12 @@ def quota_route(blob, now):
                 type(row.get("disabled", False)) is not bool):
             raise Refused("invalid Gemini quota bucket")
         buckets[name] = None if row.get("disabled") else fraction
-        if buckets[name] == 0:
+        if buckets[name] == 0 or (subscription_only and "reset_time" in row):
             reset = dt.datetime.fromisoformat(row["reset_time"].replace("Z", "+00:00"))
             if reset.tzinfo is None or reset <= now:
                 raise Refused("stale Gemini quota reset")
+    if subscription_only and any(v is None or v == 0 for v in buckets.values()):
+        raise Refused("formal quota unavailable")
     if 0 in buckets.values():
         return "key"
     if set(buckets) == {"gemini-weekly", "gemini-5h"} and any(v is not None for v in buckets.values()):
@@ -261,7 +264,7 @@ def reviewer_agent():
             b"inheritScopes: none\n---\n" + rule)
 
 
-def qualify_reviewer(binary):
+def qualify_legacy_key_reviewer(binary):
     with tempfile.TemporaryDirectory(prefix="ask-agent-agy-version-", dir="/tmp") as directory:
         env = {"HOME": directory, "PATH": os.environ.get("PATH", os.defpath)}
         version = subprocess.run([binary, "--version"], cwd=directory, env=env,
@@ -269,6 +272,73 @@ def qualify_reviewer(binary):
                                  stderr=subprocess.DEVNULL, timeout=15)
     if version.returncode or version.stdout.strip() != b"1.5.26":
         raise Refused("formal review requires qualified agy 1.5.26")
+
+
+def approved_quota_binary():
+    """The deployer selects one profile and pins its resolved executable."""
+    profile = Path(os.environ.get("AGY_REVIEWER_BINARY", ""))
+    pin = Path(os.environ.get("AGY_REVIEWER_APPROVAL", ""))
+    if not profile.is_absolute() or not pin.is_absolute():
+        raise Refused("explicit reviewer profile and approval required")
+    binary = profile.resolve(strict=True)
+    if not binary.is_relative_to(NIX_STORE) or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise Refused("expected an executable in the Nix store")
+    expected = os.fsencode(binary)
+    fd = os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or os.read(fd, len(expected) + 2) not in (expected, expected + b"\n")):
+            raise Refused("missing or mismatched reviewer approval")
+    finally:
+        os.close(fd)
+    return str(binary)
+
+
+def quota_compatibility(binary, workspace):
+    """Check the CLI surface on every patch. This does not qualify inference."""
+    env = {"HOME": str(workspace), "PATH": os.environ.get("PATH", os.defpath)}
+
+    def output(*args):
+        result = subprocess.run([binary, *args], cwd=workspace, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=15)
+        if result.returncode:
+            raise Refused("formal agy compatibility check failed")
+        return result.stdout.strip()
+
+    version = output("--version")
+    if not re.fullmatch(rb"1\.6\.(?:[5-9]|[1-9][0-9]+)", version):
+        raise Refused("formal quota requires qualified agy 1.6.x starting at 1.6.5")
+    help_text = output("--help")
+    for flag in (b"agent", b"model", b"settings", b"disable-slash-commands",
+                 b"input-format", b"output-format"):
+        match = re.search(rb"(?m)^[ \t]*--" + flag + rb"(?:[ \t]+.*)?$", help_text)
+        if not match or (flag.endswith(b"-format") and b"stream-json" not in match[0]):
+            raise Refused("incompatible formal agy flags")
+    if not re.search(rb"(?m)^[ \t]*--json(?:[ \t]|$)", output("help", "usage")):
+        raise Refused("incompatible formal agy quota command")
+    return version.decode("ascii")
+
+
+def reviewer_quota(binary, profile):
+    """Probe only an independently provisioned private home, never the operator."""
+    if not profile.is_dir():
+        raise Refused("isolated reviewer sign-in required")
+    with private_dir(profile) as directory:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        validate_reviewer_home(profile, quota=True)
+        env = {"HOME": str(profile), "PATH": os.environ.get("PATH", os.defpath)}
+        for kind in ("CONFIG", "DATA", "STATE", "CACHE"):
+            env["XDG_" + kind + "_HOME"] = str(profile/kind.lower())
+        probe = subprocess.run([binary, "usage", "--json"], cwd=profile, env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=15)
+        if probe.returncode:
+            raise Refused("isolated reviewer quota unavailable")
+        validate_reviewer_home(profile, quota=True)
+        return quota_route(json.loads(probe.stdout), dt.datetime.now(dt.timezone.utc),
+                           subscription_only=True)
 
 
 def reviewer_directory(path, allowed, *, exact=False):
@@ -300,8 +370,9 @@ def reviewer_file(path, expected, *, structured=False):
             raise Refused("formal reviewer profile changed")
 
 
-def validate_reviewer_home(profile):
-    entries = reviewer_directory(profile, {"workspace", ".gemini", "config", "data", "state", "cache"})
+def validate_reviewer_home(profile, *, quota=False):
+    allowed = {".gemini", "config", "data", "state", "cache"}
+    entries = reviewer_directory(profile, allowed if quota else allowed | {"workspace"})
     for shelf in entries & {"config", "data", "state", "cache"}:
         reviewer_directory(profile/shelf, set())
     if ".gemini" not in entries:
@@ -311,12 +382,15 @@ def validate_reviewer_home(profile):
     if "antigravity-cli" in entries:
         # These native paths carry runtime data, not user customization inputs.
         cli = gemini/"antigravity-cli"
-        for name in reviewer_directory(cli, {
+        runtime = {
             "brain", "builtin", "cache", "cli.log", "conversation_summaries.db",
             "conversation_summaries.db-shm", "conversation_summaries.db-wal",
             "conversations", "crashes", "implicit", "installation_id", "jetbox_summaries.pb",
             "jetbox_summaries_proto.pb", "jetski_state.pbtxt", "log", "presence",
-        }):
+        }
+        if quota:
+            runtime.update({"media_cas", "updater", "last_check.timestamp"})
+        for name in reviewer_directory(cli, runtime):
             info = (cli/name).lstat()
             if name == "cli.log" and stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid():
                 if re.fullmatch(r"log/cli-[0-9]{8}_[0-9]{6}\.log", os.readlink(cli/name)):
@@ -406,11 +480,19 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
         if policy == "subscription":
             receipt["route"] = "subscription"
             raise Refused("formal subscription unavailable pending isolated native authentication qualification")
+        if reviewer and policy == "quota":
+            binary = approved_quota_binary()
+            with tempfile.TemporaryDirectory(prefix="compat-", dir=path) as workspace:
+                receipt["cli_version"] = quota_compatibility(binary, workspace)
+            receipt["route"] = reviewer_quota(binary, path/"formal-quota-v1")
+            # Even positive quota says nothing about effective authentication,
+            # credit spending or tool policy. Do not enter the operator path.
+            raise Refused("formal subscription unavailable pending effective policy verification")
         binary = shutil.which("agy")
         if not binary or not Path(binary).is_absolute():
             raise Refused("trusted absolute agy executable required")
         if reviewer:
-            qualify_reviewer(binary)
+            qualify_legacy_key_reviewer(binary)
         with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
             if policy == "quota":
                 # Native account discovery stays with the operator. The probe has no prompt or key.
@@ -422,8 +504,6 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             else:
                 route = "key"
             receipt["route"] = route
-            if reviewer and route == "subscription":
-                raise Refused("formal subscription unavailable pending isolated native authentication qualification")
             binding = {"route": route, "model": model, "profile": receipt.get("profile")}
             if reviewer:
                 binding["profile_sha256"] = receipt["profile_sha256"]
@@ -524,7 +604,7 @@ def interrupted(signum, frame):
     raise Refused("dispatch interrupted")
 
 
-if __name__ == "__main__":
+def main():
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGALRM):
         signal.signal(sig, interrupted)
     try:
@@ -533,3 +613,7 @@ if __name__ == "__main__":
         sys.exit("ask-agent: " + str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         sys.exit("ask-agent: metered call unavailable or incomplete; check the private receipt before any further dispatch")
+
+
+if __name__ == "__main__":
+    main()

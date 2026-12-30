@@ -151,6 +151,9 @@ if [[ "$agent" == agy ]]; then
             exit 1
         fi
         agy_reviewer=1
+        if [[ "$agy_route" == quota ]]; then
+            unset GEMINI_API_KEY
+        fi
     fi
 fi
 

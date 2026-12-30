@@ -27,14 +27,26 @@ def require(value):
     if not value:
         sys.exit(99)
 if args == ["usage", "--json"]:
-    require(home == operator)
+    if home != operator:
+        require(home == operator/"state/ask-agent-agy/formal-quota-v1")
+        require(Path.cwd() == home and not sys.stdin.read())
+        require(all(Path(os.environ["XDG_"+k+"_HOME"]) == home/k.lower()
+                    for k in ("CONFIG", "DATA", "STATE", "CACHE")))
+        require("GOOGLE_GEMINI_BASE_URL" not in os.environ)
+        require(not (home/".agents").exists())
     require("GEMINI_API_KEY" not in os.environ)
     log("probe")
+    if scenario == "signed-out":
+        sys.exit(1)
     buckets = [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0,
                 "reset_time": "2099-01-01T00:00:00Z"},
                {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
-    if scenario == "available":
+    if scenario in ("available", "disabled", "stale") or scenario.startswith("1."):
         buckets[0]["remaining_fraction"] = 0.7
+    if scenario == "disabled":
+        buckets[0]["disabled"] = True
+    if scenario == "stale":
+        buckets[0]["reset_time"] = "2000-01-01T00:00:00Z"
     if scenario == "oversize":
         buckets[0]["remaining_fraction"] = 10**400
     if scenario == "unknown":
@@ -50,7 +62,20 @@ if args == ["--version"]:
     require(not any(var.startswith("XDG_") for var in os.environ))
     with (operator/"versions").open("a") as f:
         print("version", file=f)
+    if (home.name.startswith("compat-") and scenario != "version") or scenario.startswith("1."):
+        print(scenario if scenario.startswith("1.") else "1.6.5")
+        sys.exit()
     print("1.5.27" if scenario == "version" else "1.5.26")
+    sys.exit()
+if args in (["--help"], ["help", "usage"]):
+    require(home != operator and Path.cwd() == home and not sys.stdin.read())
+    require("GEMINI_API_KEY" not in os.environ)
+    if args[0] == "--help":
+        print("  --agent\n  --model\n  --settings\n  --disable-slash-commands", file=sys.stderr)
+        print("  --input-format text, stream-json", file=sys.stderr)
+        print("  --output-format text" + ("" if scenario == "stream" else ", stream-json"), file=sys.stderr)
+    else:
+        print("  --json-schema" if scenario == "usage-flag" else "  --json  Output JSON")
     sys.exit()
 log("init")
 model = args[args.index("--model")+1]
@@ -109,7 +134,10 @@ emit({"event":"result", "result":{"status":"SUCCESS", "conversation_id":sid, "nu
 
 class Metered(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # A sandbox may map root-owned ancestors of the default temp dir
+        # to an unknown uid. Use its designated private mount directly:
+        # tempfile's automatic search can silently fall back to another path.
+        self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("AGY_TEST_TMPDIR"))
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         cli = self.home/"agy"
@@ -120,11 +148,35 @@ class Metered(unittest.TestCase):
                         XDG_STATE_HOME=str(self.home/"state"))
         self.sid = self.home/"sid"
         self.root = self.home/"state/ask-agent-agy"
+        # Install the real entry point beside a harness that substitutes only
+        # the immutable store root. Never consult an actual deployment.
+        self.entry = self.home/"agent-query.sh"
+        self.entry.write_bytes(ENTRY.read_bytes())
+        self.entry.chmod(0o700)
+        (self.home/"agy-metered.py").write_text(f"""
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("adapter", {str(ENTRY.with_name("agy-metered.py"))!r})
+adapter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adapter)
+adapter.NIX_STORE = Path.home()
+adapter.main()
+""")
+        self.binary = self.home/"reviewer"
+        self.binary.write_text(FIXTURE)
+        self.binary.chmod(0o700)
+        self.profile = self.home/"profile"
+        self.profile.symlink_to(self.binary)
+        self.pin = self.home/"approval"
+        self.pin.write_text(str(self.binary) + "\n")
+        self.pin.chmod(0o600)
+        self.env.update(AGY_REVIEWER_BINARY=str(self.profile), AGY_REVIEWER_APPROVAL=str(self.pin))
 
     def call(self, scenario, *options, mode="key", operator=True):
         (self.home/"scenario").write_text(scenario)
         context = ["--agy-operator"] if operator and "--agy-reviewer" not in options else []
-        return subprocess.run([str(ENTRY),"agy",*context,"--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
+        entry = self.entry if mode == "quota" and not context else ENTRY
+        return subprocess.run([str(entry),"agy",*context,"--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
                                *options,"private prompt"],env=self.env,capture_output=True)
 
     def counts(self):
@@ -250,8 +302,14 @@ class Metered(unittest.TestCase):
         self.assertEqual(self.counts(), ["init", "dispatch"])
         self.assertEqual(self.sid.read_text().strip(), sid)
 
+    def create_quota_home(self):
+        # parents=True only applies the requested mode to the leaf.
+        for path in (self.root.parent, self.root, self.root/"formal-quota-v1"):
+            path.mkdir(mode=0o700)
+
     def test_formal_subscription_refuses_before_startup(self):
         self.sid.write_text("existing\n")
+        self.create_quota_home()
         for mode, scenario in (("subscription", "ok"), ("quota", "available")):
             with self.subTest(mode=mode):
                 result = self.call(scenario, "--agy-reviewer", mode=mode)
@@ -268,9 +326,103 @@ class Metered(unittest.TestCase):
                             and len(r["profile_sha256"]) == 64
                             and r["status"] == "preflight" for r in self.receipts()))
 
-    def test_formal_quota_can_select_key_before_submission(self):
-        self.assertEqual(self.call("ok", mode="quota", operator=False).returncode, 0)
-        self.assertEqual(self.counts(), ["probe", "init", "dispatch"])
+    def test_formal_quota_pins_one_executable_before_startup(self):
+        self.create_quota_home()
+        def refused():
+            result = self.call("available", mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.home/"versions").exists())
+            self.assertEqual(self.counts(), [])
+
+        # A valid operator agy on PATH must not mask any of these failures.
+        self.env["AGY_REVIEWER_BINARY"] = ""
+        refused()
+        self.env["AGY_REVIEWER_BINARY"] = str(self.profile)
+        self.pin.chmod(0o644)
+        refused()
+        self.pin.chmod(0o600)
+        self.pin.write_text(str(self.home/"agy"))
+        refused()
+        self.pin.write_text(str(self.binary))
+        self.binary.chmod(0o600)
+        refused()
+        self.binary.chmod(0o700)
+        self.pin.rename(self.home/"target")
+        refused()
+        self.pin.symlink_to(self.home/"target")
+        refused()
+        self.pin.unlink()
+        (self.home/"target").rename(self.pin)
+        self.profile.unlink()
+        refused()
+        self.profile.symlink_to(ENTRY)
+        self.pin.write_text(str(ENTRY))
+        refused()
+        self.profile.unlink()
+        self.profile.symlink_to(self.binary)
+        self.pin.write_text(str(self.binary))
+        (self.home/"agy").unlink()
+        result = self.call("available", mode="quota", operator=False)
+        self.assertIn(b"pending effective policy verification", result.stderr)
+        self.assertEqual(self.counts(), ["probe"])
+
+    def test_formal_quota_never_selects_key_or_submits(self):
+        self.create_quota_home()
+        scenarios = ("ok", "unknown", "expired", "disabled", "stale", "signed-out")
+        for scenario in scenarios:
+            result = self.call(scenario, mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+        self.assertEqual(self.counts(), ["probe"] * len(scenarios))
+        self.assertTrue(all(r["route"] is None and r["status"] == "preflight"
+                            for r in self.receipts()))
+
+    def test_formal_quota_rechecks_cli_contract_on_patch_changes(self):
+        self.create_quota_home()
+        self.assertNotEqual(self.call("1.6.5", "--agy-reviewer", mode="key").returncode, 0)
+        for scenario in ("1.5.26", "1.5.32", "1.6.4", "1.6.05", "1.6.5-rc", "1.7.0",
+                         "stream", "usage-flag"):
+            result = self.call(scenario, "--agy-reviewer", mode="quota")
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.counts(), [])
+        for patch in ("1.6.5", "1.6.6", "1.6.12"):
+            result = self.call(patch, "--agy-reviewer", mode="quota")
+            self.assertIn(b"pending effective policy verification", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(any(r.get("cli_version") == patch for r in self.receipts()))
+        self.assertEqual(self.counts(), ["probe"] * 3)
+
+    def test_formal_quota_never_falls_back_to_operator_home(self):
+        for case in ("missing", "symlink", "public", "operator-config"):
+            profile = self.root/"formal-quota-v1"
+            if case == "symlink":
+                profile.symlink_to(self.home, target_is_directory=True)
+            if case == "public":
+                profile.unlink()
+                profile.mkdir()
+                profile.chmod(0o755)
+            if case == "operator-config":
+                profile.chmod(0o700)
+                (profile/".gemini").symlink_to(self.home, target_is_directory=True)
+            result = self.call("available", "--agy-reviewer", mode="quota")
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.counts(), [])
+
+    def test_gemini_cli_is_not_a_dispatch_target(self):
+        result = subprocess.run([str(ENTRY), "gemini", "private prompt"], env=self.env,
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Unknown agent", result.stderr)
+        self.assertEqual(self.counts(), [])
+
+    def test_reviewer_rule_is_finish_only(self):
+        helper = runpy.run_path(str(ENTRY.with_name("agy-metered.py")))
+        rule = helper["reviewer_agent"]()
+        header, body = rule.split(b"\n---\n")
+        self.assertEqual(header.splitlines()[4:],
+                         [b"subagent: false", b"tools: [finish]", b"commandExecutionPolicy: off",
+                          b"inheritMcp: false", b"inheritScopes: none"])
+        self.assertEqual(body, ENTRY.with_name("agy-reviewer-rule.md").read_bytes())
 
     def test_legacy_unmetered_review_refuses_without_startup(self):
         prompt = self.home/"prompt"

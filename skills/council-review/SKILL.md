@@ -55,13 +55,13 @@ own harness/system prompt, not from anything in the repo.
 Seats are named by the `/ask-agent` CLI name, but identity is the **provider**
 behind it: `claude` = Anthropic, `codex` = OpenAI, `agy` = Google. A host is
 "the same provider" as a seat when its model comes from that provider,
-whatever the CLI is called — a Gemini CLI host owns the `agy` seat.
+whatever the CLI is called. Google reviews use only `agy`.
 
 | Host you are running as | Your own seat — **native subagent** | Foreign seats — **`/ask-agent`** |
 |-------------------------|-------------------------------------|----------------------------------|
 | Claude Code (Anthropic) | Claude, via the `Agent` tool with `model: opus` | `/ask-agent codex -m gpt-6-sol` + the isolated Google invocation below |
 | Codex CLI (OpenAI)      | Codex, via `multi_agent` with `model: gpt-6-sol` | `/ask-agent claude -m opus` + the isolated Google invocation below |
-| Antigravity / Gemini CLI (Google) | agy, via its own Lead-tier in-process delegation if it has one — otherwise the inline fallback below | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` |
+| Antigravity (Google) | agy, via its own Lead-tier in-process delegation if it has one — otherwise the inline fallback below | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` |
 | a host from a fourth provider | your own provider's Lead-tier native subagent — a **fourth** seat | `/ask-agent claude -m opus` + `/ask-agent codex -m gpt-6-sol` + the isolated Google invocation below |
 
 The same thing as an algorithm, for a host the table does not name:
@@ -242,14 +242,14 @@ For a foreign Google seat, pass the complete frozen foreign prompt to the
 isolated reviewer:
 
 ```sh
-agent-query.sh agy --agy-reviewer --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"
+env -u GEMINI_API_KEY agent-query.sh agy --agy-reviewer --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"
 ```
 
-The reviewed host policy selects the explicit Lead-tier Gemini model. Use
-`--agy-route key` for explicitly authorized key dispatch. The quota probe
-reads account usage without the prompt or a key. If it selects subscription,
-leave the seat EMPTY until isolated subscription authentication is qualified.
-An unknown quota reading also leaves the seat EMPTY.
+Use the explicit Lead-tier Gemini model selected by host policy. The
+isolated quota preflight checks CLI compatibility and both quota windows.
+Leave the seat EMPTY until the reviewer can prove subscription-only access,
+credits disabled, finish as its only tool, commands off and no inherited
+MCP or scopes. Never fall back to a key, an operator profile or another CLI.
 
 The launcher supplies a dedicated diff-only rule and an isolated native
 profile. The older unmarked metered forms also use this profile. An older
