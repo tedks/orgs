@@ -302,9 +302,14 @@ adapter.main()
         self.assertEqual(self.counts(), ["init", "dispatch"])
         self.assertEqual(self.sid.read_text().strip(), sid)
 
+    def create_quota_home(self):
+        # parents=True only applies the requested mode to the leaf.
+        for path in (self.root.parent, self.root, self.root/"formal-quota-v1"):
+            path.mkdir(mode=0o700)
+
     def test_formal_subscription_refuses_before_startup(self):
         self.sid.write_text("existing\n")
-        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        self.create_quota_home()
         for mode, scenario in (("subscription", "ok"), ("quota", "available")):
             with self.subTest(mode=mode):
                 result = self.call(scenario, "--agy-reviewer", mode=mode)
@@ -322,7 +327,7 @@ adapter.main()
                             and r["status"] == "preflight" for r in self.receipts()))
 
     def test_formal_quota_pins_one_executable_before_startup(self):
-        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        self.create_quota_home()
         def refused():
             result = self.call("available", mode="quota", operator=False)
             self.assertNotEqual(result.returncode, 0)
@@ -362,7 +367,7 @@ adapter.main()
         self.assertEqual(self.counts(), ["probe"])
 
     def test_formal_quota_never_selects_key_or_submits(self):
-        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        self.create_quota_home()
         scenarios = ("ok", "unknown", "expired", "disabled", "stale", "signed-out")
         for scenario in scenarios:
             result = self.call(scenario, mode="quota", operator=False)
@@ -373,7 +378,7 @@ adapter.main()
                             for r in self.receipts()))
 
     def test_formal_quota_rechecks_cli_contract_on_patch_changes(self):
-        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        self.create_quota_home()
         self.assertNotEqual(self.call("1.6.5", "--agy-reviewer", mode="key").returncode, 0)
         for scenario in ("1.5.26", "1.5.32", "1.6.4", "1.6.05", "1.6.5-rc", "1.7.0",
                          "stream", "usage-flag"):
