@@ -1113,6 +1113,57 @@ class PasteJournal:
             self.purge_resolved_payload(path)
 
 
+MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
+
+
+class Message:
+    """One logical message can outlive a sender or an ambiguous screen."""
+
+    def __init__(self, journal, tmux, payload, retry_id):
+        self.id = retry_id or uuid.uuid4().hex
+        self.payload = f"[msg {self.id} | handle once] {payload}"
+        self.retry = retry_id is not None
+        directory = journal.root / "messages"
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            raise DeliveryError("message-id-unavailable")
+        self.path = directory / self.id
+        # Bind the caller's original bytes, including indentation and final LF.
+        binding = {"receiver": journal.receiver_key(tmux),
+                   "digest": hashlib.sha256(payload.encode()).hexdigest()}
+        if self.retry:
+            try:
+                self.record = journal.read_record(self.path, "delivery")
+            except (OSError, ValueError):
+                raise DeliveryError("message-id-unavailable")
+            if not isinstance(self.record, dict) or self.record.get("binding") != binding:
+                raise DeliveryError("message-binding-mismatch")
+        else:
+            self.path.mkdir(mode=0o700)
+            self.record = {"binding": binding}
+            self.save()
+            sync_directory(directory)
+            sync_directory(journal.root)
+
+    def save(self):
+        PasteJournal.write_record(self.path, "delivery", self.record)
+
+    def accepted(self, result):
+        self.record["receipt"] = result["receipt"]
+        try:
+            self.save()
+        except OSError:
+            result["message_cache"] = "write-failed"
+
+    def prior(self):
+        if self.record.get("receipt") in ("submitted", "queued"):
+            return {"status": "delivered", "receipt": self.record["receipt"],
+                    "enters": 0, "input_method": "none", "evidence": "prior-receipt"}
+        if self.retry:
+            raise DeliveryError("message-unconfirmed")
+        return None
+
+
 class Sender:
     def __init__(self, tmux, options, payload, path, clock=time.monotonic, sleep=time.sleep,
                  diagnostic=None, journal=None):
@@ -1550,6 +1601,8 @@ class Sender:
 def options(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("target")
+    p.add_argument("--identify", action="store_true", help="prefix an ordinary message with a unique delivery ID")
+    p.add_argument("--retry-id", help="check the same receiver and original payload against a previous message ID")
     p.add_argument("--expect-agy", action="store_true", help="require an agy composer")
     p.add_argument("--agy-footer", help="require the selected agy model and effort in the native footer")
     p.add_argument("--prompt-file", "-f", type=Path)
@@ -1572,6 +1625,8 @@ def options(argv=None):
     if o.verify_compact and (extra or not o.typed_command or o.literal_exit
                              or o.prompt_file is not None or o.message != "/compact"):
         p.exit(1, json.dumps({"status": "error", "reason": "verify-compact-requires-typed-bare-argument"}) + "\n")
+    if o.retry_id is not None and not MESSAGE_ID.fullmatch(o.retry_id):
+        p.error("invalid message ID")
     if o.agy_footer:
         o.expect_agy = True
     if extra:
@@ -1677,6 +1732,12 @@ def main():
     except (OSError, UnicodeError, ValueError) as e:
         print(str(e), file=sys.stderr)
         return 1
+    control = o.typed_command or o.literal_exit or o.expect_agy or payload.lstrip().startswith(("/", "!"))
+    if o.retry_id and control:
+        print("message IDs cannot retry controls", file=sys.stderr)
+        return 1
+    identify = (o.identify or o.retry_id is not None) and not control
+    message = None
     diagnostic_file = None
     if o.diagnostic_file is not None:
         try:
@@ -1708,7 +1769,18 @@ def main():
         except OSError as error:
             raise DeliveryError("attempt-state-unavailable") from error
         with pane_lock(tmux.identity, o.max_wait):
-            result = deliver_locked(sender)
+            if identify:
+                tmux.check_receiver()
+                message = Message(sender.journal, tmux, payload, o.retry_id)
+                result = message.prior()
+                if result is None:
+                    sender.payload = message.payload
+                    sender.agy_text = message.payload.removesuffix("\n")
+                    result = deliver_locked(sender)
+                    message.accepted(result)
+                result["message_id"] = message.id
+            else:
+                result = deliver_locked(sender)
         result["pane"] = tmux.pane
         if diagnostic_file is not None:
             written = diagnostic_file.finish(sender.diagnostic, result["status"], "none",
@@ -1730,6 +1802,8 @@ def main():
                   "paste_attempted": pasted and not sender.typed,
                   "input_attempted": pasted, "input_method": "typed" if o.typed_command or o.literal_exit else "paste",
                   "enters": sender.enters if sender else 0}
+        if message is not None:
+            result["message_id"] = message.id
         if o.verify_compact and pasted:
             code = 3
             refused = reason == "compact-refused"

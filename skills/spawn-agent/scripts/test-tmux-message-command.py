@@ -49,6 +49,13 @@ class TmuxMessageWrapperTests(unittest.TestCase):
         self.assertEqual(default.returncode, 0, default.stderr)
         self.assertEqual(default.stdout, explicit.stdout)
 
+    def test_public_send_requests_identification_without_interpreting_input(self):
+        for args, expected in ((['send', 'target', 'two words'], ['send', 'target', '--identify', 'two words']),
+                               (['read', 'target'], ['read', 'target'])):
+            result = subprocess.run([COMMAND, *args], env=self.env | {"AGENT_SKILLS_ROOT": str(self.skills)},
+                                    cwd=self.root, text=True, capture_output=True, check=True)
+            self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_missing_and_relative_roots_fail_closed(self):
         missing = self.run_command()
         self.assertNotEqual(missing.returncode, 0)

@@ -370,7 +370,7 @@ class BorderedComposerTests(unittest.TestCase):
             t = Terminal(payload='first\n\nlast')
             def capture():
                 history = ('› first\n  last\n\n' if t.enters else '')
-                text = t.draft.replace('\n', '\n  ')
+                text = re.sub(r'(?m)^ +$', '', t.draft.replace('\n', '\n  '))
                 if collapsed and text:
                     text = f'[Pasted Content {len(t.payload)} chars]'
                 f = bordered(text or None, cursor=2 + len(text.split('\n')[-1].lstrip()))
@@ -1543,19 +1543,52 @@ class PasteJournalTests(unittest.TestCase):
         pending.start()
         self.addCleanup(pending.stop)
 
-    def send(self, terminal):
+    def send(self, terminal, *options):
         sender_type = m.Sender
 
         def sender(*args, **kwargs):
             return sender_type(*args, clock=terminal.clock, sleep=terminal.sleep, **kwargs)
 
-        args = ['tmux-message.py', '%1', '--stable-window', '0', '--submit-delay', '0', terminal.payload]
+        args = ['tmux-message.py', '%1', '--stable-window', '0', '--submit-delay', '0', *options, terminal.payload]
         out, err = io.StringIO(), io.StringIO()
         with (patch.object(sys, 'argv', args), patch.object(m, 'Tmux', return_value=terminal),
               patch.object(m, 'Sender', side_effect=sender), patch.object(m.signal, 'signal'),
               redirect_stdout(out), redirect_stderr(err)):
             code = m.main()
         return code, json.loads((out if code == 0 else err).getvalue())
+
+    def test_message_id_binds_bytes_and_receiver_before_input(self):
+        t = Terminal(payload='first\nsecond')
+        code, result = self.send(t, '--identify')
+        self.assertEqual(code, 0)
+        key = result['message_id']
+        self.assertRegex(key, r'^[0-9a-f]{32}$')
+        self.assertEqual(t.submitted, f'[msg {key} | handle once] ' + t.payload)
+        repeated = Terminal(payload=t.payload)
+        code, prior = self.send(repeated, '--retry-id', key)
+        self.assertEqual((code, prior['evidence'], repeated.actions), (0, 'prior-receipt', []))
+        changed = Terminal(payload=t.payload)
+        changed.pane_pid = '201'
+        for other in (changed, Terminal(payload=t.payload + '\n')):
+            code, result = self.send(other, '--retry-id', key)
+            self.assertEqual((code, result['reason'], other.actions),
+                             (2, 'message-binding-mismatch', []))
+        different = Terminal(payload=t.payload)
+        self.assertNotEqual(self.send(different, '--identify')[1]['message_id'], key)
+
+    def test_message_id_preserves_control_bytes(self):
+        t = Terminal(payload='/compact')
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, t.submitted), (0, t.payload))
+        self.assertNotIn('message_id', result)
+
+    def test_no_repeat_without_receiver_evidence(self):
+        code, result = self.send(Terminal(dropped=2), '--identify')
+        self.assertEqual(code, 3)
+        t = Terminal()
+        code, retry = self.send(t, '--retry-id', result['message_id'])
+        self.assertEqual((code, retry['reason'], t.actions), (2, 'message-unconfirmed', []))
+        self.assertEqual(self.send(t, '--retry-id', '0' * 32)[1]['reason'], 'message-id-unavailable')
 
     def command(self, *args):
         out, err = io.StringIO(), io.StringIO()
