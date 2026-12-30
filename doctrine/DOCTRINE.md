@@ -273,11 +273,16 @@ and any stranded-paste record privately. Never clear, overwrite or blindly
 repaste. Resolve the attempt only with independent evidence. Keep unfinished
 human text and keys out of records. Screen inspection has races;
 bindings must state their limits and cannot promise atomic typing exclusion.
-Transport exit zero is not application receipt: verify submitted history or
-an explicit pending queue for the exact message. A queued message is received,
-not proof its requested action finished. Retry submission only when the exact
-own payload is unsent and no unrelated input or modal is present. A retry
-retains the event id; the recipient checks prior disposition before acting.
+Verify the exact message in the receiver's transcript, submitted history or
+an explicit queue. A receipt proves delivery only. Never replay an uncertain
+send by hand. Retry an identified message only through
+`tmux-message send TARGET --retry-id ID --prompt-file "$brief"` with the
+original target, identifier and exact message bytes in `$brief`. If anyone,
+including the helper, may have pressed Enter, only check for confirmation.
+Otherwise one Enter may submit a verified unsent paste from
+this attempt with no unrelated input or modal. As recipient, if you have
+already handled a message's identifier, or are still working on it,
+acknowledge the repeat and do not start the task again.
 The binding owns implementation, backoff values and receipt mechanisms.
 
 Complete requested spawn/control actions and resolve their receipts before a
@@ -294,9 +299,9 @@ Everyone responsible for the work must be able to recover it without
 the departing session. Before release, show who owns what remains, which
 holds apply and what can happen next in the repository, tracker or owner's
 record. Link the evidence. Hand every open change to a named owner or
-close it with the reason. Never replay an uncertain send. Keep session
-identifiers and private paths in the owner's restricted record. Cite only
-sanitized evidence publicly.
+close it with the reason. Preserve uncertain sends and their identifiers
+in the owner's restricted record for reconciliation. Keep session identifiers
+and private paths there. Cite only sanitized evidence publicly.
 
 File each open product question in the project's `open-questions` tracker
 component and name who decides. If the decision is yours, record your
@@ -539,10 +544,17 @@ The distilled form, packed verbatim into every role prompt:
 > Ambiguous input after paste means stop. Preserve the outgoing payload and
 > any unresolved attempt privately. Never clear, overwrite or blindly repaste.
 > A pending file alone never authorizes replay. Keep unfinished human input out of records.
-> Verify the exact message in submitted history or an explicit pending queue. A
-> queue receipt is not action completion. Retry submission only for exact
-> own unsent payload with no unrelated input/modal, keeping the same event id;
-> recipients check prior disposition before acting. Screen polling has races,
+> Verify the exact message in the receiver's transcript, submitted history or
+> an explicit queue. A receipt proves delivery only. Never replay an uncertain
+> send by hand. Retry an identified message only through
+> `tmux-message send TARGET --retry-id ID --prompt-file "$brief"` with the
+> original target, identifier and exact message bytes in `$brief`. If anyone,
+> including the helper, may have pressed Enter, only check for confirmation.
+> Otherwise one Enter may submit a verified unsent paste from
+> this attempt with no unrelated input or modal. As recipient, if you have
+> already handled a message's identifier, or are still working on it,
+> acknowledge the repeat and do not start the task again.
+> Screen polling has races,
 > so do not promise atomic typing exclusion. Finish requested spawn/control
 > actions and settle receipts before a quiet final reply; quiescent controller
 > is not global idle. Name active children truthfully and surface urgent

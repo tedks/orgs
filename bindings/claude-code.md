@@ -20,7 +20,7 @@ that's the portability claim the cold-start audit tests.
 | Deterministic fan-out (enumerated sprint, fixed task list) | `Workflow` tool for explicitly authorized mechanical helper tasks. Dispatch named assignments through the interactive route. Decomposition and redirection stay with the live lead. |
 | Team isolation | git worktrees per team/branch (bare-repo layout); packing lists via prompt assembly |
 | Work handoff | Follow [work handoff](../doctrine/ROLES.md#work-handoff-any-hat). Brief from the project record. For a model or provider change, verify the live target before briefing and refer any tier mismatch to the CTO. |
-| Harness self-control | **Pending** the harness-control MCP. Until it lands, a session cannot compact or exit itself: it asks with `COMPACT ME`, and a peer sends bare `/compact` over `tmux-message`; after the shard push, a peer types bare `/exit` only if the agent chooses to leave and asks for it (see Lean operating mode). |
+| Harness self-control | Where registered, `harness-control` exposes `self_compact` and `self_exit` with recorded checkpoints. A scheduled request proves neither completion nor consent. Registration alone does not authorize self-exit. Follow the retirement protocol. |
 | Codex seat sessions | `codex exec resume <id> -` (append, single writer) / `codex exec fork <id> -` (non-mutating branch) |
 | agy seat sessions | `--conversation <id>` headless; ids via `--log-file` scrape or `~/.gemini/antigravity-cli/conversations/` |
 
@@ -77,7 +77,13 @@ resources and empty childless shells, preserving active work and evidence.
 - A named lane is a Claude Code session in its own tmux window and git worktree. Brief it from a file at the model selected in the roster and record its resume id. Explicitly authorized internal helpers use tight briefs and concise reports for their bounded tasks. Use the roster's model and concurrency limits.
 - Messages to the coordinator take fixed forms and nothing else: `LANDED #<n> <sha>`; `<worker> (<window>): BLOCKED: <one line>`; `<worker> (<window>): NEEDS RULING: <one line>`; `<worker> (<window>): COMPACT ME`; `DONE` with the remaining gaps named; the six-line standup reply; a one-line answer. The origin prefix is used only when the message does not already carry its origin.
 - Workers message each other directly for dependencies; nothing routes through the coordinator that needs no judgment.
-- Compaction is sent into the worker's window as bare `/compact` after durable state is saved (long focus text may be delivered as an ordinary message, not a slash-command argument). A session cannot run a slash command on itself, so `COMPACT ME` asks a peer to send it over `tmux-message` and confirm the compaction event. This stays until the harness-control MCP lands.
+- Save durable state before compaction. When using `self_compact`, supply
+  the checkpoint path and receipt, then end the turn. Without self-control,
+  send `COMPACT ME` so a peer can deliver bare `/compact` over `tmux-message`.
+  The worker on resumption or the delivering peer confirms the compaction
+  event. The coordinator reconciles pending requests before switching routes.
+  Peer commands remain limited to bare compaction and exit. Send any peer
+  focus text separately as an ordinary message.
 - Readiness is an event-driven table the coordinator keeps from `LANDED`, `BLOCKED` and `NEEDS RULING` messages, so a readiness report is a file read, not a reconstruction.
 - Complete any work handoff before retirement. A successful private shard
   push places the session on Ted's waiting list. The agent's time comes
@@ -86,9 +92,9 @@ resources and empty childless shells, preserving active work and evidence.
   the lane's empty composer over `tmux-message`, under the same input-protection checks
   as `/compact`. The receipt is the pane's process ending, observed; never a
   kill. Confirm resource release before marking the
-  lane RETIRED. Never infer process end from the sender's exit code. This
-  stays until the harness-control MCP lands. New missions start in fresh
-  lanes unless exact context continuity is explicitly justified.
+  lane RETIRED. Never infer process end from the sender's exit code. New
+  missions start in fresh lanes unless exact context continuity is
+  explicitly justified.
 - Retirement shards and receipts are pushed from a temporary worktree at the freshly fetched remote master commit, never committed in the shared checkout, and verified against a fresh remote fetch.
 - The local vendored `spawn-agent` delivery helper owns typing protection,
   bounded backoff and submission mechanics. Follow its documented outcomes;

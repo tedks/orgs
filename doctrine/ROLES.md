@@ -33,8 +33,7 @@ after that.
   A successful shard push places the session on Ted's waiting list; the agent's
   time comes when Ted drains the list. Until process end is observed, the
   controller's pending-exit state tracks its receipt; it does not ask the agent to wait or
-  resume work. This stays until the harness-control MCP
-  lands.
+  resume work.
 - Every task boundary runs the boundary ritual (doctrine, *Economy of
   context*): inspect the diff, disposition the evidence, release what you
   own, push, rewrite the current-state header, then continue, compact, hand
@@ -58,9 +57,9 @@ after that.
 ## CEO (the human)
 
 Sets intent and rules on product scope when they choose to; holds what
-Standing authority reserves. Steers CTOs directly. Reads the decision log
-when they choose. Is not an approval queue, and treats one forming as the
-defect it is.
+Standing authority reserves. Steers CTOs directly. Reads recorded
+decisions when they choose. Is not an approval queue, and treats one
+forming as the defect it is.
 May delegate limited spending, scoped credentials or named irreversible or outward acts per product.
 In one sitting per product, handles the steps only the account owner can take.
 
