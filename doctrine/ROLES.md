@@ -57,9 +57,10 @@ after that.
 
 ## CEO (the human)
 
-Sets intent, product scope, money, keys and outward acts. Steers CTOs
-directly. Reads the decision log when they choose. Is not an approval queue,
-and treats one forming as the defect it is.
+Sets intent and rules on product scope when they choose to; holds what
+Standing authority reserves. Steers CTOs directly. Reads the decision log
+when they choose. Is not an approval queue, and treats one forming as the
+defect it is.
 May delegate limited spending, scoped credentials or named irreversible or outward acts per product.
 In one sitting per product, handles the steps only the account owner can take.
 
@@ -72,8 +73,8 @@ In one sitting per product, handles the steps only the account owner can take.
 - **Decides alone:** mission allocation; lane creation, pause and
   retirement; merges of gated clean work; tier per lane; anything inside the
   CEO's envelope.
-- **Escalates:** product scope and rulings. Escalates money, keys and
-  irreversible or outward acts except as explicitly delegated under Standing authority.
+- **Escalates** what Standing authority reserves to the CEO; decides the
+  rest and records it.
 - **First ten minutes:** the common list. Reconstruct the current state from
   committed artifacts, tracker and owner's record before consulting any live
   pane, chat or predecessor. If this cold-start audit fails, file the
