@@ -28,12 +28,17 @@ cursor when available, and the accepted receipt. The existing attempt
 journal keeps the actual pending bytes. A cached receipt returns
 `evidence=prior-receipt` with zero input. A new matching native user event
 returns `evidence=receiver-transcript`. The receiver ignores duplicate IDs.
-The check and paste cannot be atomic with a late arrival.
+After any possible Enter, retry only looks for confirmation. An invisible
+queue may still contain the message. A new paste requires either no prior
+input or a verified `draft-removed` resolution with zero attempted Enters
+and a clear transcript. A late receipt can return `blocking_attempt_id`
+when a previous draft still needs independent resolution.
 
 Only a foreground client bound to the selected terminal can supply a log.
 Read complete events beyond the saved boundary on that same file. A missing
 binding, partial record, replacement, changed boundary or more than 8 MiB of
-new data leaves an uncertain repeat deferred. The first delivery can still
+new data leaves an uncertain repeat deferred. A mention of the ID without a
+matching user event also blocks another paste. The first delivery can still
 use fresh screen evidence. A queue entry or draft can outlive a timeout.
 Preserve it and inspect the receiver before trying again. An unresolved
 attempt still needs independent resolution before new input.
@@ -61,13 +66,20 @@ attempt still needs independent resolution before new input.
    labels. Other OSC controls, malformed and unbalanced links, and unrelated
    visible text cannot match the payload through this handling.
 4. After the settling delay, send Enter only with fresh evidence of this
-   attempt's input. Identified messages stop at one Enter. Byte-exact delivery allows one bounded Enter-only retry
+   attempt's input. A cursor move during capture discards the sample while
+   polling. The immediate pre-Enter check still requires a coherent frame.
+   Identified messages stop at one Enter to protect against a delayed queue
+   update. Byte-exact delivery allows one bounded Enter-only retry
    while the same input remains. When the composer empties, only wait for a
    new receipt. Disappearance alone provides no confirmation.
 
 New receipt means an additional matching record compared with the pre-paste
 history. A byte-exact receipt can match a collapsed marker observed in this attempt's
-input; a marker found only in history is insufficient. Ordinary assistant prose
+input. An identified Claude message can use a fresh numbered paste marker
+only after the same marker was confirmed immediately before Enter, was absent
+from earlier receipts and the composer has cleared. The result reports
+`evidence=collapsed-marker`. A character count alone cannot identify a receipt.
+Ordinary assistant prose
 is not a receipt. The ordinary `/compact` route can also accept a new visible
 `Context compacted` notice as a command receipt. Use the opt-in mode below
 when the caller needs the rendered command outcome.

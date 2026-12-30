@@ -157,9 +157,11 @@ tmux-message send chaos:review --typed-command /compact
 Keep the returned `message_id`. For an unconfirmed identified send only,
 `tmux-message send TARGET --retry-id ID --prompt-file "$brief"` takes the
 same original bytes. It checks for an earlier receipt before any new input.
-It may send the same ID again if the bound transcript shows no delivery and
-the composer is clear. Never use a pending file as a brief. An unresolved
-paste still blocks new input. Commands never use message IDs.
+After a possible Enter it only checks for confirmation. A queue can hide a
+message before the transcript shows it. New input requires either a deferral
+before paste or an independently removed draft with zero Enter attempts and
+a bound transcript showing no delivery. Never use a pending file as a brief.
+An unresolved paste still blocks new input. Commands never use message IDs.
 
 The low-level `scripts/tmux-message.sh send` keeps byte-exact controller
 traffic. Pass `--identify` there for the same behavior as the installed

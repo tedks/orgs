@@ -50,7 +50,9 @@ class TmuxMessageWrapperTests(unittest.TestCase):
         self.assertEqual(default.stdout, explicit.stdout)
 
     def test_public_send_requests_identification_without_interpreting_input(self):
-        for args, expected in ((['send', 'target', 'two words'], ['send', 'target', '--identify', 'two words']),
+        for args, expected in ((['send', 'target', 'two words'], ['send', '--identify', 'target', 'two words']),
+                               (['send', '--max-wait', '5', 'target', 'body'],
+                                ['send', '--identify', '--max-wait', '5', 'target', 'body']),
                                (['read', 'target'], ['read', 'target'])):
             result = subprocess.run([COMMAND, *args], env=self.env | {"AGENT_SKILLS_ROOT": str(self.skills)},
                                     cwd=self.root, text=True, capture_output=True, check=True)
