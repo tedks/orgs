@@ -1228,26 +1228,27 @@ def transcript(receiver, baseline=None, payload=None):
         return None
 
 
-MESSAGE_ID = re.compile(r"[0-9a-f]{32}")
+MESSAGE_ID = re.compile(r"[0-9a-f]{12}(?:[0-9a-f]{20})?")
 
 
 class Message:
     """One logical message can outlive a sender or an ambiguous screen."""
 
     def __init__(self, journal, tmux, payload, retry_id):
-        self.id = retry_id or uuid.uuid4().hex
         self.tmux = tmux
-        self.payload = f"[msg {self.id} | handle once] {payload}"
         self.retry = retry_id is not None
         directory = journal.root / "messages"
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink():
             raise DeliveryError("message-id-unavailable")
-        self.path = directory / self.id
         # Bind the caller's original bytes, including indentation and final LF.
         binding = {"receiver": journal.receiver_key(tmux),
                    "digest": hashlib.sha256(payload.encode()).hexdigest()}
         if self.retry:
+            self.id = retry_id
+            self.path = directory / retry_id
+            if self.path.is_symlink():
+                raise DeliveryError("message-id-unavailable")
             try:
                 self.record = journal.read_record(self.path, "delivery")
             except (OSError, ValueError):
@@ -1255,11 +1256,24 @@ class Message:
             if not isinstance(self.record, dict) or self.record.get("binding") != binding:
                 raise DeliveryError("message-binding-mismatch")
         else:
-            self.path.mkdir(mode=0o700)
+            # Reserve IDs across all receivers. A random collision must
+            # never reuse another message's binding, even across pane locks.
+            for _ in range(8):
+                self.id = uuid.uuid4().hex[:12]
+                self.path = directory / self.id
+                try:
+                    self.path.mkdir(mode=0o700)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise DeliveryError("message-id-unavailable")
             self.record = {"binding": binding}
             self.save()
             sync_directory(directory)
             sync_directory(journal.root)
+        label = "handle once" if len(self.id) == 32 else "once"
+        self.payload = f"[msg {self.id} | {label}] {payload}"
 
     def save(self):
         PasteJournal.write_record(self.path, "delivery", self.record)
@@ -1899,7 +1913,7 @@ def main():
         print("message IDs cannot retry controls", file=sys.stderr)
         return 1
     identify = (o.identify or o.retry_id is not None) and not control
-    if identify and re.match(r"^\[msg [0-9a-f]{32} \| handle once\]", payload):
+    if identify and re.match(fr"^\[msg {MESSAGE_ID.pattern} \| (?:handle )?once\]", payload):
         print("use the original message bytes with --retry-id", file=sys.stderr)
         return 1
     if identify:

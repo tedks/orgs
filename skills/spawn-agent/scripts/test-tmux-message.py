@@ -1690,8 +1690,8 @@ class PasteJournalTests(unittest.TestCase):
         code, result = self.send(t, '--identify')
         self.assertEqual(code, 0)
         key = result['message_id']
-        self.assertRegex(key, r'^[0-9a-f]{32}$')
-        self.assertEqual(t.submitted, f'[msg {key} | handle once] ' + t.payload)
+        self.assertRegex(key, r'^[0-9a-f]{12}$')
+        self.assertEqual(t.submitted, f'[msg {key} | once] ' + t.payload)
         repeated = Terminal(payload=t.payload)
         code, prior = self.send(repeated, '--retry-id', key)
         self.assertEqual((code, prior['evidence'], repeated.actions), (0, 'prior-receipt', []))
@@ -1703,6 +1703,31 @@ class PasteJournalTests(unittest.TestCase):
                              (2, 'message-binding-mismatch', []))
         different = Terminal(payload=t.payload)
         self.assertNotEqual(self.send(different, '--identify')[1]['message_id'], key)
+
+    def test_retry_uses_original_long_envelope(self):
+        log = self.log()
+        prior = Terminal(delayed=100)
+        code, result = self.send(prior, '--identify')
+        self.assertEqual(code, 3)
+        directory = self.root / 'tmux-message' / 'messages'
+        legacy = 'a' * 32
+        (directory / result['message_id']).rename(directory / legacy)
+        self.append(log, f'[msg {legacy} | handle once] ' + prior.payload)
+        again = Terminal()
+        code, proof = self.send(again, '--retry-id', legacy)
+        self.assertEqual((code, proof['evidence'], again.actions), (0, 'receiver-transcript', []))
+
+    def test_message_id_collision_preserves_both_bindings(self):
+        t = Terminal()
+        t.receiver = t.receiver_identity()
+        journal = m.PasteJournal()
+        old = m.Message(journal, t, 'first', None)
+        collision = SimpleNamespace(hex=old.id + '0' * 20)
+        fresh = SimpleNamespace(hex='1' * 32 if old.id != '1' * 12 else '2' * 32)
+        with patch.object(m.uuid, 'uuid4', side_effect=[collision, fresh, fresh]):
+            different = m.Message(journal, t, 'second', None)
+        self.assertNotEqual(old.id, different.id)
+        self.assertEqual(m.Message(journal, t, 'first', old.id).payload, old.payload)
 
     def test_message_id_preserves_control_bytes(self):
         t = Terminal(payload='/compact')

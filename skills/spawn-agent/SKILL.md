@@ -142,7 +142,7 @@ above for named lanes and package ownership.
 ## Send and read
 
 Use `tmux-message` for running-agent messages and pane reads. The installed
-command prefixes ordinary agent text with `[msg ID | handle once]`.
+command prefixes ordinary agent text with `[msg ID | once]`.
 When receiving that header, check the ID before acting. If you have
 already seen it, acknowledge the original and do not repeat the task.
 For a repeat of a consequential action, check the work record first.
