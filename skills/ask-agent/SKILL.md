@@ -97,8 +97,8 @@ Leave the seat EMPTY unless these conditions hold together.
    agent and model, strict permissions and exactly `tools: ["finish"]`.
    Missing or additional tools fail closed.
 
-Only the authorized operator may grant one fresh review after these
-confirmations and explicit clearance for the frozen prompt. The private
+Only the account owner or the operator they named may grant one fresh
+review after these confirmations and clearance for the frozen prompt. The private
 state directory accepts one owner-only regular file named
 `quota-review-once.json`. Its JSON fields are `binary` (resolved executable),
 `model`, `profile_sha256` (bytes from `reviewer_agent()`), `prompt_sha256`
@@ -106,8 +106,10 @@ state directory accepts one owner-only regular file named
 and `policy` set to `owner-confirmed-subscription-only-no-credits`.
 The launcher consumes it before quota access. The pin and grant protect
 against drift and accidental reuse within a trusted local account.
-Neither authenticates a different person sharing that account. Never
-recreate a consumed grant, resume this seat or retry an uncertain call.
+Neither authenticates a different person sharing that account.
+A consumed grant is spent. Another review needs a new clearance from the
+account owner or the operator they named, never a copy of the old one.
+Never resume this seat or retry an uncertain call.
 
 Never sign in for another person, copy credentials or try another route.
 Outside council, the legacy keyed 1.5.26 route requires explicit spending
