@@ -62,10 +62,14 @@ Put all options before a positional prompt. Metered operator calls require an ex
 
 Council reviews use only agy with `GEMINI_API_KEY` unset and the quota
 route. Metered agy still defaults to the isolated reviewer. Select it
-explicitly for council work.
+explicitly for council work. The deployer supplies the absolute profile
+executable and an owner-only regular file containing its resolved Nix
+store path. A missing or mismatched pin stops before startup. Never use
+PATH to select the quota reviewer.
 
 ```sh
-env -u GEMINI_API_KEY agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
+env -u GEMINI_API_KEY AGY_REVIEWER_BINARY="$profile_binary" AGY_REVIEWER_APPROVAL="$approval_file" \
+  agent-query.sh agy --agy-reviewer --agy-route quota -m gemini-4-neon-high -f "$prompt" -S "$sid_file"
 ```
 
 The quota preflight accepts stable 1.6.x releases starting at 1.6.5. Each
@@ -74,15 +78,25 @@ streaming flags. It reads usage only in the separately provisioned private
 `formal-quota-v1` home under the ask-agent state directory. Both Gemini quota
 windows must have capacity. No quota result selects a key for this reviewer.
 
-A positive reading alone cannot establish the effective subscription,
-disabled credit spending or enforced tool restrictions. The launcher stops
-before inference pending that evidence. Leave the seat EMPTY. Never sign in
-on someone else's behalf, copy credentials, switch to the operator profile
-or try another route.
+This preflight stops before inference. Leave the seat EMPTY until the
+following conditions are accepted and enforced together.
 
-Formal review requires the dedicated frozen-diff rule, strict permissions,
-only the finish tool, commands off and no inherited MCP or scopes. Keep each
-seat's native memory private. The legacy explicitly keyed 1.5.26 profile
+1. The account owner signs in privately in the isolated home and confirms
+   the existing subscription for that account. Require fresh positive quota,
+   an empty `modelProvider` and no key, proxy or alternate provider.
+2. In the same sitting the owner confirms AI credit overages are off in
+   Settings → Usage → Model Credits. Force `useG1Credits: false` on every
+   call. Neither quota nor the documented startup event independently
+   attests the billing account or effective overage setting. If independent
+   proof is required, keep the seat EMPTY.
+3. The launcher must select the dedicated frozen-diff rule with commands,
+   slash commands, MCP and inherited scopes disabled. Before writing any
+   prompt, require the native init event to report the expected workspace,
+   agent and model, strict permissions and exactly `tools: ["finish"]`.
+   Missing or additional tools fail closed.
+
+Never sign in for another person, copy credentials or try another route.
+The legacy explicitly keyed 1.5.26 profile
 remains separate and cannot qualify a 1.6 reviewer. Ordinary headless calls
 require `--agy-operator` for normal project and global discovery.
 

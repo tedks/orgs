@@ -145,11 +145,35 @@ class Metered(unittest.TestCase):
                         XDG_STATE_HOME=str(self.home/"state"))
         self.sid = self.home/"sid"
         self.root = self.home/"state/ask-agent-agy"
+        # Install the real entry point beside a harness that substitutes only
+        # the immutable store root. Never consult an actual deployment.
+        self.entry = self.home/"agent-query.sh"
+        self.entry.write_bytes(ENTRY.read_bytes())
+        self.entry.chmod(0o700)
+        (self.home/"agy-metered.py").write_text(f"""
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("adapter", {str(ENTRY.with_name("agy-metered.py"))!r})
+adapter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adapter)
+adapter.NIX_STORE = Path.home()
+adapter.main()
+""")
+        self.binary = self.home/"reviewer"
+        self.binary.write_text(FIXTURE)
+        self.binary.chmod(0o700)
+        self.profile = self.home/"profile"
+        self.profile.symlink_to(self.binary)
+        self.pin = self.home/"approval"
+        self.pin.write_text(str(self.binary) + "\n")
+        self.pin.chmod(0o600)
+        self.env.update(AGY_REVIEWER_BINARY=str(self.profile), AGY_REVIEWER_APPROVAL=str(self.pin))
 
     def call(self, scenario, *options, mode="key", operator=True):
         (self.home/"scenario").write_text(scenario)
         context = ["--agy-operator"] if operator and "--agy-reviewer" not in options else []
-        return subprocess.run([str(ENTRY),"agy",*context,"--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
+        entry = self.entry if mode == "quota" and not context else ENTRY
+        return subprocess.run([str(entry),"agy",*context,"--agy-route",mode,"-m",MODEL,"-S",str(self.sid),
                                *options,"private prompt"],env=self.env,capture_output=True)
 
     def counts(self):
@@ -293,6 +317,46 @@ class Metered(unittest.TestCase):
         self.assertTrue(all(r["route"] == "subscription" and r["usage"] is None
                             and len(r["profile_sha256"]) == 64
                             and r["status"] == "preflight" for r in self.receipts()))
+
+    def test_formal_quota_pins_one_executable_before_startup(self):
+        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        def refused():
+            result = self.call("available", mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((self.home/"versions").exists())
+            self.assertEqual(self.counts(), [])
+
+        # A valid operator agy on PATH must not mask any of these failures.
+        self.env["AGY_REVIEWER_BINARY"] = ""
+        refused()
+        self.env["AGY_REVIEWER_BINARY"] = str(self.profile)
+        self.pin.chmod(0o644)
+        refused()
+        self.pin.chmod(0o600)
+        self.pin.write_text(str(self.home/"agy"))
+        refused()
+        self.pin.write_text(str(self.binary))
+        self.binary.chmod(0o600)
+        refused()
+        self.binary.chmod(0o700)
+        self.pin.rename(self.home/"target")
+        refused()
+        self.pin.symlink_to(self.home/"target")
+        refused()
+        self.pin.unlink()
+        (self.home/"target").rename(self.pin)
+        self.profile.unlink()
+        refused()
+        self.profile.symlink_to(ENTRY)
+        self.pin.write_text(str(ENTRY))
+        refused()
+        self.profile.unlink()
+        self.profile.symlink_to(self.binary)
+        self.pin.write_text(str(self.binary))
+        (self.home/"agy").unlink()
+        result = self.call("available", mode="quota", operator=False)
+        self.assertIn(b"pending effective policy verification", result.stderr)
+        self.assertEqual(self.counts(), ["probe"])
 
     def test_formal_quota_never_selects_key_or_submits(self):
         (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)

@@ -22,6 +22,7 @@ SID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 SEAT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
+NIX_STORE = Path("/nix/store")
 REVIEW_HEAD = b"ref: refs/heads/review\n"
 
 
@@ -273,6 +274,27 @@ def qualify_legacy_key_reviewer(binary):
         raise Refused("formal review requires qualified agy 1.5.26")
 
 
+def approved_quota_binary():
+    """The deployer selects one profile and pins its resolved executable."""
+    profile = Path(os.environ.get("AGY_REVIEWER_BINARY", ""))
+    pin = Path(os.environ.get("AGY_REVIEWER_APPROVAL", ""))
+    if not profile.is_absolute() or not pin.is_absolute():
+        raise Refused("explicit reviewer profile and approval required")
+    binary = profile.resolve(strict=True)
+    if not binary.is_relative_to(NIX_STORE) or not binary.is_file() or not os.access(binary, os.X_OK):
+        raise Refused("expected an executable in the Nix store")
+    expected = os.fsencode(binary)
+    fd = os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                or os.read(fd, len(expected) + 2) not in (expected, expected + b"\n")):
+            raise Refused("missing or mismatched reviewer approval")
+    finally:
+        os.close(fd)
+    return str(binary)
+
+
 def quota_compatibility(binary, workspace):
     """Check the CLI surface on every patch. This does not qualify inference."""
     env = {"HOME": str(workspace), "PATH": os.environ.get("PATH", os.defpath)}
@@ -458,17 +480,17 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
         if policy == "subscription":
             receipt["route"] = "subscription"
             raise Refused("formal subscription unavailable pending isolated native authentication qualification")
-        binary = shutil.which("agy")
-        if not binary or not Path(binary).is_absolute():
-            raise Refused("trusted absolute agy executable required")
         if reviewer and policy == "quota":
-            binary = str(Path(binary).resolve(strict=True))
+            binary = approved_quota_binary()
             with tempfile.TemporaryDirectory(prefix="compat-", dir=path) as workspace:
                 receipt["cli_version"] = quota_compatibility(binary, workspace)
             receipt["route"] = reviewer_quota(binary, path/"formal-quota-v1")
             # Even positive quota says nothing about effective authentication,
             # credit spending or tool policy. Do not enter the operator path.
             raise Refused("formal subscription unavailable pending effective policy verification")
+        binary = shutil.which("agy")
+        if not binary or not Path(binary).is_absolute():
+            raise Refused("trusted absolute agy executable required")
         if reviewer:
             qualify_legacy_key_reviewer(binary)
         with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
@@ -582,7 +604,7 @@ def interrupted(signum, frame):
     raise Refused("dispatch interrupted")
 
 
-if __name__ == "__main__":
+def main():
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT, signal.SIGQUIT, signal.SIGALRM):
         signal.signal(sig, interrupted)
     try:
@@ -591,3 +613,7 @@ if __name__ == "__main__":
         sys.exit("ask-agent: " + str(exc))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         sys.exit("ask-agent: metered call unavailable or incomplete; check the private receipt before any further dispatch")
+
+
+if __name__ == "__main__":
+    main()
