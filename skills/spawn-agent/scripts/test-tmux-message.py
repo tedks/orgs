@@ -1558,6 +1558,39 @@ class PasteJournalTests(unittest.TestCase):
             out.write(json.dumps({'type': 'event_msg', 'payload': {
                 'type': 'user_message', 'message': text}}) + '\n')
 
+    def test_identified_send_waits_for_a_busy_composer_without_keys(self):
+        t = Terminal(draft='someone typing')
+        capture = t.frame
+        def frame():
+            if not t.pastes and t.now >= 12:
+                self.assertEqual(t.actions, [])
+                t.draft = ''
+            return capture()
+        t.frame = frame
+        self.assertEqual(self.send(t, '--identify')[0], 0)
+        self.assertGreaterEqual(t.paste_at, 12)
+        draft = Terminal(draft='keep this')
+        code, result = self.send(draft, '--identify', '--max-wait', '2')
+        self.assertEqual((code, result['reason'], draft.actions, draft.draft),
+                         (2, 'existing-input', [], 'keep this'))
+        self.assertEqual(draft.now, 2)
+
+    def test_prior_queue_cannot_be_counted_again(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        code, result = self.send(t, '--identify')
+        self.assertEqual(code, 3)
+        retry = Terminal()
+        retry.history = '• Messages to be submitted after next tool call\n  ↳ ' + t.submitted + '\n\n'
+        code, detail = self.send(retry, '--retry-id', result['message_id'])
+        self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-already-visible', []))
+
+    def test_unknown_footer_does_not_expose_trailing_space_to_paste(self):
+        t = Terminal(payload='trailing ')
+        t.frame = lambda: codex_fixture_frame('SYNTHETIC-codex-idle-unrecognized-footer')
+        code, detail = self.send(t, '--identify')
+        self.assertEqual((code, detail['reason'], t.actions), (2, 'unsupported-layout', []))
+
     def test_transcript_confirms_without_any_screen_receipt(self):
         log = self.log()
         t = Terminal(delayed=100)

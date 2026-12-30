@@ -1362,7 +1362,7 @@ class Sender:
         return inp.cursor == (2 + styles.cell_width(inp.text.rsplit("\n", 1)[-1]), inp.text.count("\n"))
 
     def ready(self):
-        deadline = self.clock() + self.o.max_wait
+        deadline = self.ready_deadline if self.message else self.clock() + self.o.max_wait
         previous = None
         stable_since = self.clock()
         probed = False
@@ -1600,6 +1600,8 @@ class Sender:
         if check.harness == "codex" and self.codex_box_width is None:
             rows = styles.strip_ansi(before.raw).splitlines()
             if check.end < len(rows) and not FOOTER.match(rows[check.end]):
+                if self.message and any(line.endswith(" ") for line in self.payload.splitlines()):
+                    raise DeliveryError("unsupported-layout")
                 self.codex_fallback_footer = rows[check.end]
         if self.verify_compact:
             if not compact_input_is_empty(before, check):
@@ -1610,6 +1612,9 @@ class Sender:
         resume_before = resume_records(before) if literal else Counter()
         compact_before = styles.strip_ansi(before.history or before.raw).count("• Context compacted")
         baseline = records(before, check, archived_codex_status=self.codex_fallback_footer)
+        if self.message and any(baseline[(kind, normalized(self.payload))]
+                                for kind in ("queued", "submitted")):
+            raise DeliveryError("message-already-visible")
         if self.agy:
             if baseline[("queued", self.agy_text)]:
                 raise DeliveryError("matching-agy-task-already-queued")
@@ -1703,7 +1708,7 @@ class Sender:
                 if owned != fp:
                     evidence_since = now
                 owned = fp
-                if not self.agy:
+                if not self.agy and not self.enters and not self.message:
                     accepted_forms.add(normalized(current.text))
                 due = start + self.o.submit_delay if last_enter is None else last_enter + self.o.retry_wait
                 if (now >= due and now - evidence_since >= self.o.poll_interval
@@ -1713,6 +1718,9 @@ class Sender:
                     # Refresh receipt AND input immediately before each Enter.
                     confirm, live = self.sample()
                     fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
+                    if self.message and any(fresh[(kind, normalized(self.payload))]
+                                            for kind in ("queued", "submitted")):
+                        raise DeliveryError("message-already-visible", 3)
                     if self.agy:
                         baseline |= fresh
                         if fresh[("queued", self.agy_text)]:
@@ -1763,7 +1771,7 @@ def options(argv=None):
     p.add_argument("--verify-compact", action="store_true",
                    help="verify the rendered outcome of a bare Codex /compact with --typed-command")
     p.add_argument("--stable-window", "--stable-wait", dest="stable_wait", type=float, default=None, help="composer settle window; default: submit-delay")
-    for name, default in (("max-wait", 10), ("submit-delay", 8),
+    for name, default in (("max-wait", None), ("submit-delay", 8),
                           ("render-wait", 3), ("receipt-wait", 15), ("retry-wait", 3),
                           ("poll-interval", 0.25)):
         p.add_argument("--" + name, type=float, default=default)
@@ -1784,6 +1792,9 @@ def options(argv=None):
         p.error("unrecognized arguments: " + " ".join(extra))
     if o.literal_exit_guard and (not o.literal_exit or not Path(o.literal_exit_guard[0]).is_absolute()):
         p.error("--literal-exit-guard requires --literal-exit and an absolute program path")
+    o.explicit_wait = o.max_wait is not None
+    if not o.explicit_wait:
+        o.max_wait = 10
     if o.stable_wait is None:
         o.stable_wait = o.submit_delay
     o.stable_window = o.stable_wait
@@ -1891,6 +1902,10 @@ def main():
     if identify and re.match(r"^\[msg [0-9a-f]{32} \| handle once\]", payload):
         print("use the original message bytes with --retry-id", file=sys.stderr)
         return 1
+    if identify:
+        o.backoff = True
+        if not o.explicit_wait:
+            o.max_wait = 60
     message = None
     diagnostic_file = None
     if o.diagnostic_file is not None:
@@ -1922,6 +1937,7 @@ def main():
             sender.journal = PasteJournal()
         except OSError as error:
             raise DeliveryError("attempt-state-unavailable") from error
+        sender.ready_deadline = sender.clock() + o.max_wait
         with pane_lock(tmux.identity, o.max_wait):
             if identify:
                 tmux.check_receiver()
