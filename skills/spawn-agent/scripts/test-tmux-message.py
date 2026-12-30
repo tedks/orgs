@@ -358,6 +358,66 @@ def bordered(text=None, *, history='', width=80, cursor=2):
 
 
 class BorderedComposerTests(unittest.TestCase):
+    def test_busy_collapsed_paste_during_cursor_redraw(self):
+        for receipt in ('submitted', 'queued', 'moving', 'resize', 'mode',
+                        'confirm', 'changed', 'unstable'):
+            with self.subTest(receipt=receipt):
+                t = Terminal(payload='word ' * 282 + 'ok')
+                samples = 0
+                post = 0
+
+                def capture():
+                    nonlocal samples, post
+                    marker = '[Pasted Content 1412 chars]' if t.draft else None
+                    f = bordered(marker, width=190, cursor=29 if marker else 2)
+                    working = ('• Working (49m · esc to interrupt) · 2 background terminals running'
+                               ' · /ps to view · /stop to close\n')
+                    raw = working + f.raw.replace('Model · Context 42% left · branch',
+                                                  'GPT-6.3 Astra · Context 8% left · branch · Main [default]')
+                    if marker:
+                        raw = raw.replace('← for agents · ? for shortcuts', 'tab to queue message')
+                    if t.enters:
+                        prefix = ('• Messages to be submitted after next tool call\n  ↳ '
+                                  if receipt == 'queued' else '› ')
+                        rows = [t.payload[i:i + 180] for i in range(0, len(t.payload), 180)]
+                        raw = prefix + '\n  '.join(rows) + '\n\n• Received\n\n' + raw
+                    raw = '\n' * (99 - raw.count('\n')) + raw
+                    before = after = f'{f.x}:95:190:99:0:codex'
+                    if marker:
+                        samples += 1
+                        if receipt == 'changed' and samples > 6:
+                            raw = raw.replace(marker, 'unrelated draft')
+                        if (receipt == 'moving' or samples in (1, 3)
+                                or (receipt in ('confirm', 'changed') and samples == 6)
+                                or (receipt == 'unstable' and samples >= 6)):
+                            before = '2:95:190:99:0:codex'
+                            if receipt == 'resize':
+                                before = '2:95:189:99:0:codex'
+                            if receipt == 'mode':
+                                before = '2:95:190:99:1:codex'
+                    if t.enters:
+                        post += 1
+                        if post == 1:
+                            before = '29:95:190:99:0:codex'
+                    replies = iter((before, raw, after))
+                    transport = SimpleNamespace(pane=t.pane, run=lambda *args: next(replies),
+                                                check_receiver=lambda **kw: None)
+                    return m.Tmux.frame(transport)
+
+                t.frame = capture
+                if receipt in ('submitted', 'queued', 'confirm'):
+                    self.assertEqual(deliver(t)['receipt'], 'queued' if receipt == 'queued' else 'submitted')
+                    self.assertEqual(t.actions, ['paste', 'Enter'])
+                    if receipt == 'confirm':
+                        self.assertGreaterEqual(samples, 8)
+                else:
+                    reason = {'moving': 'paste-not-observed', 'changed': 'input-changed-before-enter',
+                              'unstable': 'receipt-timeout'}.get(receipt, 'unsupported-layout')
+                    with self.assertRaisesRegex(m.DeliveryError, reason):
+                        deliver(t)
+                    self.assertEqual(t.actions, ['paste'])
+                    self.assertLessEqual(t.now - t.paste_at, 12)
+
     def test_unbordered_rotating_hint_keeps_legacy_behavior(self):
         hint = '\x1b[2mExplain this codebase\x1b[0m'
         old = m.Frame('› ' + hint + '\n\n  Model · Context 42% left\n', 2, 0, width=80)
@@ -370,7 +430,7 @@ class BorderedComposerTests(unittest.TestCase):
             t = Terminal(payload='first\n\nlast')
             def capture():
                 history = ('› first\n  last\n\n' if t.enters else '')
-                text = t.draft.replace('\n', '\n  ')
+                text = re.sub(r'(?m)^ +$', '', t.draft.replace('\n', '\n  '))
                 if collapsed and text:
                     text = f'[Pasted Content {len(t.payload)} chars]'
                 f = bordered(text or None, cursor=2 + len(text.split('\n')[-1].lstrip()))
@@ -1542,20 +1602,301 @@ class PasteJournalTests(unittest.TestCase):
         pending = patch.object(m.tempfile, 'tempdir', temp.name)
         pending.start()
         self.addCleanup(pending.stop)
+        self.native_log = m.native_log
+        native = patch.object(m, 'native_log', return_value=None)
+        self.bound = native.start()
+        self.addCleanup(native.stop)
 
-    def send(self, terminal):
+    def log(self, provider='codex'):
+        log = self.root / 'events'
+        log.write_bytes(b'{}\n')
+        self.bound.return_value = (provider, 'sample', log, 10, '123', 'boot')
+        return log
+
+    @staticmethod
+    def append(log, text):
+        with log.open('a') as out:
+            out.write(json.dumps({'type': 'event_msg', 'payload': {
+                'type': 'user_message', 'message': text}}) + '\n')
+
+    def test_identified_send_waits_for_a_busy_composer_without_keys(self):
+        t = Terminal(draft='someone typing')
+        capture = t.frame
+        def frame():
+            if not t.pastes and t.now >= 12:
+                self.assertEqual(t.actions, [])
+                t.draft = ''
+            return capture()
+        t.frame = frame
+        self.assertEqual(self.send(t, '--identify')[0], 0)
+        self.assertGreaterEqual(t.paste_at, 12)
+        draft = Terminal(draft='keep this')
+        code, result = self.send(draft, '--identify', '--max-wait', '2')
+        self.assertEqual((code, result['reason'], draft.actions, draft.draft),
+                         (2, 'existing-input', [], 'keep this'))
+        self.assertEqual(draft.now, 2)
+
+    def test_possible_enter_cannot_be_replayed_even_if_queue_is_hidden(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        code, result = self.send(t, '--identify')
+        self.assertEqual(code, 3)
+        for text in ('', t.submitted, t.submitted[:21] + '…'):
+            retry = Terminal()
+            if text:
+                retry.history = '• Messages to be submitted after next tool call\n  ↳ ' + text + '\n\n'
+            code, detail = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-unconfirmed', []))
+            self.assertTrue(detail['prior_input_possible'])
+
+    def test_pre_input_deferral_checks_truncated_queue_before_reusing_id(self):
+        t = Terminal(draft='busy')
+        code, result = self.send(t, '--identify', '--max-wait', '1')
+        self.assertEqual((code, t.actions), (2, []))
+        key = result['message_id']
+        retry = Terminal()
+        retry.history = f'• Messages to be submitted after next tool call\n  ↳ [msg {key} | once] …\n\n'
+        code, detail = self.send(retry, '--retry-id', key)
+        self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-already-visible', []))
+        retry.history = ''
+        self.assertEqual(self.send(retry, '--retry-id', key)[0], 0)
+        self.assertEqual(retry.submitted, f'[msg {key} | once] hello')
+
+    def test_unknown_footer_does_not_expose_trailing_space_to_paste(self):
+        t = Terminal(payload='trailing ')
+        t.frame = lambda: codex_fixture_frame('SYNTHETIC-codex-idle-unrecognized-footer')
+        code, detail = self.send(t, '--identify')
+        self.assertEqual((code, detail['reason'], t.actions), (2, 'unsupported-layout', []))
+
+    def test_transcript_confirms_without_any_screen_receipt(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        keys = t.keys
+        def submit(*args):
+            keys(*args)
+            if t.submitted:
+                self.append(log, t.submitted)
+        t.keys = submit
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, result['evidence'], t.actions),
+                         (0, 'receiver-transcript', ['paste', 'Enter']))
+
+    def test_repeat_reconciles_late_transcript_before_input(self):
+        log = self.log()
+        t = Terminal(delayed=100)
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, t.actions), (3, ['paste', 'Enter']))
+        self.append(log, t.submitted)
+        retry = Terminal()
+        code, proof = self.send(retry, '--retry-id', result['message_id'])
+        self.assertEqual((code, proof['evidence'], retry.actions),
+                         (0, 'receiver-transcript', []))
+
+    def test_retry_keeps_identifier_and_rechecks_after_wait(self):
+        log = self.log()
+        for late in (True, False):
+            t = Terminal(mutate=True)
+            code, result = self.send(t, '--identify')
+            self.assertEqual((code, t.actions), (3, ['paste']))
+            self.assertEqual(self.command('--resolve', result['attempt_id'],
+                                          '--disposition', 'draft-removed')[0], 0)
+            retry = Terminal()
+            if late:
+                sample = retry.frame
+                def frame():
+                    if not retry.frames:
+                        self.append(log, t.draft)
+                    return sample()
+                retry.frame = frame
+            code, proof = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual((code, proof['message_id']), (0, result['message_id']))
+            self.assertEqual(retry.actions, [] if late else ['paste', 'Enter'])
+            if not late:
+                self.assertEqual(t.draft, retry.submitted)
+
+    def test_partial_replaced_or_changed_transcript_never_authorizes_retry(self):
+        for action in ('rotate', 'partial', 'session', 'truncated', 'changed', 'invalid'):
+            log = self.log()
+            t = Terminal(delayed=100)
+            code, result = self.send(t, '--identify')
+            self.assertEqual(code, 3)
+            if action == 'rotate':
+                log.rename(log.with_suffix('.old'))
+                log.write_text('{}\n')
+            elif action == 'session':
+                self.bound.return_value = ('codex', 'other', log, 10, '123', 'boot')
+            elif action == 'changed':
+                self.append(log, t.submitted + ' changed')
+            else:
+                log.write_bytes({'truncated': b'', 'partial': b'{}\n{', 'invalid': b'{}\nx\n'}[action])
+            retry = Terminal()
+            code, detail = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-unconfirmed', []))
+
+    def test_foreground_binding_requires_the_selected_terminal_and_socket(self):
+        receiver = Terminal().receiver_identity()
+        ident = SimpleNamespace(pid=12, pane=receiver['pane_id'], socket=receiver['socket_path'],
+                                harness='codex', starttime='123', boot_id='boot')
+        native = SimpleNamespace(discover=lambda pid: ident, same_process=lambda i: True,
+                                 codex_terminal_process=lambda i: True)
+        log = self.root / 'events'
+        status = SimpleNamespace(read_codex_status=lambda pid, **kw: {
+            'state': 'observed', 'rollout_path': str(log), 'session_id': 'sample'})
+        with (patch.dict(sys.modules, harness_identity=native, codex_status=status,
+                         session_binding=SimpleNamespace()),
+              patch.object(Path, 'read_text', return_value='1 (pane) S 1 1 1 1 12'),
+              patch.object(os, 'readlink', return_value=receiver['pane_tty'])):
+            self.assertEqual(self.native_log(receiver), ('codex', 'sample', log, 12, '123', 'boot'))
+            self.assertIsNone(self.native_log(receiver | {'pane_tty': 'different'}))
+            self.assertIsNone(self.native_log(receiver | {'socket_path': 'different'}))
+
+    def test_both_codex_user_formats_confirm_without_screen_or_repeat(self):
+        for shape in ('response', 'completed', 'both', 'other-thread', 'tool', 'unknown'):
+            log = self.log()
+            t = Terminal(delayed=100)
+            code, result = self.send(t, '--identify')
+            self.assertEqual(code, 3)
+            response = {'type': 'response_item', 'payload': {
+                'type': 'message', 'role': 'user' if shape != 'tool' else 'assistant',
+                'content': [{'type': 'input_text', 'text': t.submitted}]}}
+            completed = {'type': 'event_msg', 'payload': {
+                'type': 'item_completed', 'thread_id': 'elsewhere' if shape == 'other-thread' else 'sample',
+                'item': {'type': 'UserMessage', 'content': [{'type': 'text', 'text': t.submitted}]}}}
+            with log.open('a') as out:
+                if shape in ('response', 'tool', 'both'):
+                    out.write(json.dumps(response) + '\n')
+                if shape in ('completed', 'other-thread', 'both'):
+                    out.write(json.dumps(completed) + '\n')
+                if shape == 'unknown':
+                    out.write(json.dumps({'preview': t.submitted}) + '\n')
+            retry = Terminal()
+            code, proof = self.send(retry, '--retry-id', result['message_id'])
+            self.assertEqual(retry.actions, [])
+            if shape in ('response', 'completed', 'both'):
+                self.assertEqual((code, proof['evidence']), (0, 'receiver-transcript'))
+            else:
+                self.assertEqual((code, proof['reason']), (2, 'message-unconfirmed'))
+
+    def test_collapsed_claude_receipt_requires_new_numbered_marker_and_clear_input(self):
+        for queued, stale in ((True, False), (False, False), (False, True)):
+            t = Terminal(payload='multi\nline', collapsed=True, queued=queued)
+            t.harness = 'claude'
+            if stale:
+                t.history = '❯ [Pasted text #1 +20 lines]\n\n'
+            code, proof = self.send(t, '--identify')
+            self.assertEqual(t.actions, ['paste', 'Enter'])
+            if stale:
+                self.assertEqual(code, 3)
+            else:
+                self.assertEqual((code, proof['evidence'], proof['receipt']),
+                                 (0, 'collapsed-marker', 'queued' if queued else 'submitted'))
+
+    def test_late_receipt_reports_unresolved_attempt_without_clearing_draft(self):
+        log = self.log()
+        t = Terminal(mutate=True)
+        code, pending = self.send(t, '--identify')
+        self.assertEqual(code, 3)
+        self.append(log, t.draft)
+        retry = Terminal()
+        code, proof = self.send(retry, '--retry-id', pending['message_id'])
+        self.assertEqual((code, proof['blocking_attempt_id'], retry.actions),
+                         (0, pending['attempt_id'], []))
+        code, cached = self.send(retry, '--retry-id', pending['message_id'])
+        self.assertEqual((code, cached['blocking_attempt_id'], cached['evidence'], retry.actions),
+                         (0, pending['attempt_id'], 'prior-receipt', []))
+        self.assertEqual(self.send(retry, '--identify')[1]['reason'], 'unresolved-paste')
+
+    def test_only_matching_new_native_user_text_counts(self):
+        log = self.log('claude')
+        text = '[msg sample | handle once] hello'
+        event = {'sessionId': 'sample', 'type': 'user',
+                 'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}
+        log.write_text(json.dumps(event) + '\n')
+        baseline = m.transcript({})
+        with log.open('a') as out:
+            out.write(json.dumps({'type': 'queue-operation', 'content': text}) + '\n')
+            out.write(json.dumps(event | {'message': {'role': 'user', 'content':
+                [{'type': 'text', 'text': text}, {'type': 'image'}]}}) + '\n')
+            for change in (dict(isSidechain=True), dict(type='assistant'), dict(isMeta=True),
+                           dict(sessionId='elsewhere'), dict(isCompactSummary=True),
+                           dict(message={'role': 'user', 'content': [{'type': 'tool_result', 'text': text}]})):
+                out.write(json.dumps(event | change) + '\n')
+        self.assertIsNone(m.transcript({}, baseline, text))
+        with log.open('a') as out:
+            out.write(json.dumps(event) + '\n')
+        self.assertEqual(m.transcript({}, baseline, text), 'received')
+
+    def send(self, terminal, *options):
         sender_type = m.Sender
 
         def sender(*args, **kwargs):
             return sender_type(*args, clock=terminal.clock, sleep=terminal.sleep, **kwargs)
 
-        args = ['tmux-message.py', '%1', '--stable-window', '0', '--submit-delay', '0', terminal.payload]
+        args = ['tmux-message.py', '%1', '--stable-window', '0', '--submit-delay', '0', *options, terminal.payload]
         out, err = io.StringIO(), io.StringIO()
         with (patch.object(sys, 'argv', args), patch.object(m, 'Tmux', return_value=terminal),
               patch.object(m, 'Sender', side_effect=sender), patch.object(m.signal, 'signal'),
               redirect_stdout(out), redirect_stderr(err)):
             code = m.main()
         return code, json.loads((out if code == 0 else err).getvalue())
+
+    def test_message_id_binds_bytes_and_receiver_before_input(self):
+        t = Terminal(payload='first\nsecond')
+        code, result = self.send(t, '--identify')
+        self.assertEqual(code, 0)
+        key = result['message_id']
+        self.assertRegex(key, r'^[0-9a-f]{12}$')
+        self.assertEqual(t.submitted, f'[msg {key} | once] ' + t.payload)
+        repeated = Terminal(payload=t.payload)
+        code, prior = self.send(repeated, '--retry-id', key)
+        self.assertEqual((code, prior['evidence'], repeated.actions), (0, 'prior-receipt', []))
+        changed = Terminal(payload=t.payload)
+        changed.pane_pid = '201'
+        for other in (changed, Terminal(payload=t.payload + '\n')):
+            code, result = self.send(other, '--retry-id', key)
+            self.assertEqual((code, result['reason'], other.actions),
+                             (2, 'message-binding-mismatch', []))
+        different = Terminal(payload=t.payload)
+        self.assertNotEqual(self.send(different, '--identify')[1]['message_id'], key)
+
+    def test_retry_uses_original_long_envelope(self):
+        log = self.log()
+        prior = Terminal(delayed=100)
+        code, result = self.send(prior, '--identify')
+        self.assertEqual(code, 3)
+        directory = self.root / 'tmux-message' / 'messages'
+        legacy = 'a' * 32
+        (directory / result['message_id']).rename(directory / legacy)
+        self.append(log, f'[msg {legacy} | handle once] ' + prior.payload)
+        again = Terminal()
+        code, proof = self.send(again, '--retry-id', legacy)
+        self.assertEqual((code, proof['evidence'], again.actions), (0, 'receiver-transcript', []))
+
+    def test_message_id_collision_preserves_both_bindings(self):
+        t = Terminal()
+        t.receiver = t.receiver_identity()
+        journal = m.PasteJournal()
+        old = m.Message(journal, t, 'first', None)
+        collision = SimpleNamespace(hex=old.id + '0' * 20)
+        fresh = SimpleNamespace(hex='1' * 32 if old.id != '1' * 12 else '2' * 32)
+        with patch.object(m.uuid, 'uuid4', side_effect=[collision, fresh, fresh]):
+            different = m.Message(journal, t, 'second', None)
+        self.assertNotEqual(old.id, different.id)
+        self.assertEqual(m.Message(journal, t, 'first', old.id).payload, old.payload)
+
+    def test_message_id_preserves_control_bytes(self):
+        t = Terminal(payload='/compact')
+        code, result = self.send(t, '--identify')
+        self.assertEqual((code, t.submitted), (0, t.payload))
+        self.assertNotIn('message_id', result)
+
+    def test_no_repeat_without_receiver_evidence(self):
+        code, result = self.send(Terminal(dropped=2), '--identify')
+        self.assertEqual(code, 3)
+        t = Terminal()
+        code, retry = self.send(t, '--retry-id', result['message_id'])
+        self.assertEqual((code, retry['reason'], t.actions), (2, 'message-unconfirmed', []))
+        self.assertEqual(self.send(t, '--retry-id', '0' * 32)[1]['reason'], 'message-id-unavailable')
 
     def command(self, *args):
         out, err = io.StringIO(), io.StringIO()

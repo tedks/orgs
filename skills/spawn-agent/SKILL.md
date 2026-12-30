@@ -142,25 +142,34 @@ above for named lanes and package ownership.
 ## Send and read
 
 Use `tmux-message` for running-agent messages and pane reads. The installed
-alias is `~/.bin/tmux-message`; the skill-local entrypoint is
-`~/.claude/skills/spawn-agent/scripts/tmux-message.sh`.
+command prefixes ordinary agent text with `[msg ID | once]`.
+When receiving that header, check the ID before acting. If you have
+already seen it, acknowledge the original and do not repeat the task.
+For a repeat of a consequential action, check the work record first.
 
 ```bash
-tmux-message send chaos:review --typed-command /compact
+tmux-message send chaos:review 'Please prioritize the failing test.'
+tmux-message send chaos:review --prompt-file "$brief"
 tmux-message read chaos:review
-tmux-message send chaos:review 'MSG-unique Please prioritize the failing test.'
-# A file is a way to pass the actual task bytes, not a filename-only message.
-tmux-message send chaos:review --prompt-file /tmp/task-prompt
+tmux-message send chaos:review --typed-command /compact
 ```
 
-`send` blocks until it observes a NEW submitted message or pending queue entry.
-It compares the input before and after one paste, allows wrapped text and
-collapsed paste markers, and makes at most one Enter-only recovery. Receipt is
-acceptance, not completion of the task. Busy agent output can continue.
+Keep the returned `message_id`. For an unconfirmed identified send only,
+`tmux-message send TARGET --retry-id ID --prompt-file "$brief"` takes the
+same original bytes. It checks for an earlier receipt before any new input.
+After a possible Enter it only checks for confirmation. A queue can hide a
+message before the transcript shows it. New input requires either a deferral
+before paste or an independently removed draft with zero Enter attempts and
+a bound transcript showing no delivery. Never use a pending file as a brief.
+An unresolved paste still blocks new input. Commands never use message IDs.
 
-Observe the composer twice, one `--stable-window` apart (default: the
-`--submit-delay`, normally eight seconds). Changing text or cursor returns
-`human-typing`. Use `--backoff --max-wait 60` to wait for empty input.
+The low-level `scripts/tmux-message.sh send` keeps byte-exact controller
+traffic. Pass `--identify` there for the same behavior as the installed
+command. Identified sends use at most one Enter and wait up to 60 seconds
+for the lock and a clear composer, including the eight-second stability
+window. Use `--max-wait` to change that budget. A submitted or queued
+receipt proves acceptance only. Busy agent output can continue.
+
 An unchanged draft, including a command-shaped draft or collapsed paste
 marker, defers as `existing-input`. The sender leaves draft bytes and
 cursor alone. A Claude `[Image #N]` placeholder defers as
@@ -219,7 +228,7 @@ recognized `Messages to be submitted` block. An agent response attributable
 to the exact message supports `acknowledged (transport ambiguous)`, and may
 show task completion, but does not verify the sender's transport result. If
 neither exists, leave delivery unconfirmed and preserve the pending payload.
-Do not send another message just to obtain proof or replay the payload.
+Use the identified repeat path above only with the original task and its ID.
 
 The scoped parser suite runs with
 `nix develop --command bazel test //skills/spawn-agent:tmux_message_test`.
@@ -228,7 +237,7 @@ For `needs_review=true`, read the pane and inspect the reported stage. If a new
 receipt is visible, record acceptance and resolve the attempt when it has an ID. If this attempt's paste is still in the
 input, the operator permits deliberate Enter-only recovery based on sufficient evidence
 including its collapsed paste marker. Preserve unrelated/mixed drafts and
-modals. Do not repaste an ambiguous attempt. Return to other useful work when
+modals. Never manually repaste an ambiguous attempt. Return to other useful work when
 human typing is the blocker; a model call is unnecessary for that case.
 
 `read` shows 200 history rows plus the visible pane. No agent implementation,

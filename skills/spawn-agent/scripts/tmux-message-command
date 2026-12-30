@@ -15,4 +15,9 @@ if [[ ! -x "$transport" ]]; then
     echo "ERROR: tmux-message transport is unavailable at $transport; install the shared skills" >&2
     exit 1
 fi
+# This public entry point carries ordinary agent traffic. Low-level
+# controllers invoke the transport directly with byte-exact input.
+if [[ ${1-} == send && $# -ge 2 ]]; then
+    exec "$transport" "$1" --identify "${@:2}"
+fi
 exec "$transport" "$@"

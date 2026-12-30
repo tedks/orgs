@@ -14,6 +14,39 @@ lifecycle commands. The standalone legacy `claude-send.sh` reports
 ordinary drafts and clear eligible command drafts. Keep that command out of
 inter-agent delivery and lifecycle workflows.
 
+## Identified delivery
+
+The installed command enables `--identify` for normal agent messages.
+Direct transport callers request it explicitly. Literal or typed commands,
+slash and shell actions, and model-pinned agy input retain their original
+bytes. Only ordinary identified input accepts `--retry-id ID`. Use the
+original target and bytes, including a prompt file's final newline.
+A fresh send, even with identical text, gets a different ID.
+
+The local message record keeps the receiver and payload digests, an append
+cursor when available, and the accepted receipt. The existing attempt
+journal keeps the actual pending bytes. A cached receipt returns
+`evidence=prior-receipt` with zero input. A new matching native user event
+returns `evidence=receiver-transcript`. The receiver ignores duplicate IDs.
+After any possible Enter, retry only looks for confirmation. An invisible
+queue may still contain the message. A new paste requires either no prior
+input or a verified `draft-removed` resolution with zero attempted Enters
+and a clear transcript. A late receipt can return `blocking_attempt_id`
+when a previous draft still needs independent resolution. Confirmation-only
+retries consult cached and native receipts. They never infer success from
+a screen that could contain old or truncated rows. On `message-unconfirmed`,
+`prior_input_possible=true` warns that zero new inputs says nothing about
+the original attempt. Keep the same ID.
+
+Only a foreground client bound to the selected terminal can supply a log.
+Read complete events beyond the saved boundary on that same file. A missing
+binding, partial record, replacement, changed boundary or more than 8 MiB of
+new data leaves an uncertain repeat deferred. A mention of the ID without a
+matching user event also blocks another paste. The first delivery can still
+use fresh screen evidence. A queue entry or draft can outlive a timeout.
+Preserve it and inspect the receiver before trying again. An unresolved
+attempt still needs independent resolution before new input.
+
 ## Flow
 
 1. Resolve the target to an exact pane, observe its receiver identity and
@@ -37,13 +70,21 @@ inter-agent delivery and lifecycle workflows.
    labels. Other OSC controls, malformed and unbalanced links, and unrelated
    visible text cannot match the payload through this handling.
 4. After the settling delay, send Enter only with fresh evidence of this
-   attempt's input. Allow one bounded Enter-only retry for ordinary delivery
+   attempt's input. A cursor move during capture discards the sample while
+   polling. If that happens at the final check for ordinary input, require
+   a new matching poll and a coherent confirmation before the same deadline.
+   Identified messages stop at one Enter to protect against a delayed queue
+   update. Byte-exact delivery allows one bounded Enter-only retry
    while the same input remains. When the composer empties, only wait for a
    new receipt. Disappearance alone provides no confirmation.
 
 New receipt means an additional matching record compared with the pre-paste
-history. A collapsed receipt can match a marker observed in this attempt's
-input; a marker found only in history is insufficient. Ordinary assistant prose
+history. A byte-exact receipt can match a collapsed marker observed in this attempt's
+input. An identified Claude message can use a fresh numbered paste marker
+only after the same marker was confirmed immediately before Enter, was absent
+from earlier receipts and the composer has cleared. The result reports
+`evidence=collapsed-marker`. A character count alone cannot identify a receipt.
+Ordinary assistant prose
 is not a receipt. The ordinary `/compact` route can also accept a new visible
 `Context compacted` notice as a command receipt. Use the opt-in mode below
 when the caller needs the rendered command outcome.
@@ -118,7 +159,7 @@ Options precede actual message text or `--prompt-file FILE`:
 | --- | ---: | --- |
 | `--stable-window` | submit-delay (8) | Interval between composer observations |
 | `--stable-wait` | same | Compatibility alias for stable-window |
-| `--max-wait` | 10 | Input readiness budget (launcher uses 30) |
+| `--max-wait` | 60 identified, 10 otherwise | Identified sends share this budget across the lock and input readiness. The launcher uses 30. |
 | `--submit-delay` | 8 | Earliest first Enter after paste |
 | `--render-wait` | 3 | Wait for initial paste evidence |
 | `--receipt-wait` | 15 | Additional confirmation budget |
@@ -127,8 +168,8 @@ Options precede actual message text or `--prompt-file FILE`:
 | `--diagnostic-file ABSOLUTE_NEW_PATH` | off | One-attempt private structural diagnostic; see below |
 
 `--backoff` waits within `--max-wait` for changing input to settle, rather than
-returning immediately when typing is detected. Stable drafts no longer block
-ordinary messages. Stability resets when input changes; choose a readiness
+returning immediately when typing is detected. Identified messages use this wait by default. A draft still present at the
+deadline blocks input. Stability resets when input changes. Choose a readiness
 budget longer than the settle window.
 The 8/3/10 submit/render/readiness defaults remain; input readiness now uses
 the submit-delay as its default settle window, rather than three seconds;
