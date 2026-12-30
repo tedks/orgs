@@ -238,8 +238,10 @@ Then, per seat:
 | Codex | native subagent (Codex CLI: `multi_agent`, `model: gpt-6-sol`) given `$PROMPT_FILE`, same instruction | `/ask-agent codex -m gpt-6-sol --prompt-file "$FOREIGN_FILE"` — **from a trusted directory**: any git repo (the worktree), or a directory trusted in Codex's config. `codex exec` refuses to start anywhere else — `-d /tmp`, or a non-repo scratch dir, fails with "Not inside a trusted directory" and you get no review |
 | agy | in-process delegation if it has one, else inline (see Rule 1) — given `$PROMPT_FILE` | Use the isolated Google invocation below |
 
-For a foreign Google seat, pass the complete frozen foreign prompt to the
-isolated reviewer:
+For a foreign Google seat, use the deployer's absolute profile executable
+(`profile_binary`) and file pinning its resolved store path (`approval_file`).
+This deployment pin is separate from the one-use review clearance.
+Pass the complete frozen prompt to the isolated reviewer.
 
 ```sh
 env -u GEMINI_API_KEY AGY_REVIEWER_BINARY="$profile_binary" AGY_REVIEWER_APPROVAL="$approval_file" \

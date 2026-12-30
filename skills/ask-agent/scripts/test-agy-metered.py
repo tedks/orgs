@@ -1,4 +1,5 @@
 """Exercise the installed-style bash entry point with a deterministic native CLI."""
+import fcntl
 import hashlib
 import json
 import os
@@ -19,22 +20,32 @@ from pathlib import Path
 args = sys.argv[1:]
 assert "HOME" not in os.environ and "DBUS_SESSION_BUS_ADDRESS" not in os.environ
 assert "--clearenv" in args and "--unshare-pid" in args
-assert args.count("--bind") == 1
-home = Path(args[args.index("--bind")+1])
-assert home.name == "formal-quota-v1"
+if args[args.index("--chdir")+1] == "/work":
+    i = args.index("/work")
+    assert args[i-2] == "--ro-bind" and "--bind" not in args
+    assert args[args.index("/reviewer")-1] == "--tmpfs"
+    workspace = Path(args[i-1])
+    home = workspace.parent/"formal-quota-v1"
+    home.mkdir()
+    assert "/reviewer/.gemini/antigravity-cli/antigravity-oauth-token" in args
+    os.chdir(workspace)
+else:
+    assert args.count("--bind") == 1
+    home = Path(args[args.index("--bind")+1])
+    assert home.name == "formal-quota-v1" or home.name.startswith("compat-")
+    os.chdir(home)
 env = {}
 for i, flag in enumerate(args):
     if flag == "--setenv":
         env[args[i+1]] = args[i+2].replace("/reviewer", str(home))
         start = i+3
     if flag == "--ro-bind":
-        assert args[i+2] == "/work" or args[i+2].startswith(("/etc/", "/lib", "/nix/store"))
-if args[args.index("--chdir")+1] == "/work":
-    i = args.index("/work")
-    assert args[i-2] == "--ro-bind"
-    os.chdir(args[i-1])
-else:
-    os.chdir(home)
+        assert args[i+2] in ("/work", "/reviewer/config/antigravity/credential-user-scope",
+                             "/reviewer/.gemini/antigravity-cli/antigravity-oauth-token") or \
+            args[i+2].startswith(("/etc/", "/lib", "/nix/store"))
+if home.name.startswith("compat-"):
+    with (Path(__file__).parent/"compat-checks").open("a") as f:
+        print(args[start+1:], file=f)
 assert set(env) == {"HOME","PATH","LANG","SSL_CERT_FILE","XDG_CONFIG_HOME","XDG_STATE_HOME",
                     "XDG_DATA_HOME","XDG_CACHE_HOME"}
 # Under an empty environment Python may not know its own executable.
@@ -72,7 +83,8 @@ if args == ["usage", "--json"]:
                 "reset_time": "2099-01-01T00:00:00Z"},
                {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
     if scenario in ("available", "disabled", "stale", "no-reset", "extra-tool", "no-tools",
-                    "wrong-cwd", "wrong-agent", "wrong-mode") or scenario.startswith("1."):
+                    "wrong-cwd", "wrong-agent", "wrong-mode", "aged", "grant-expired",
+                    "changed-home", "utf8") or scenario.startswith("1."):
         buckets[0]["remaining_fraction"] = 0.7
     if scenario == "no-reset":
         del buckets[0]["reset_time"]
@@ -92,7 +104,10 @@ if args == ["usage", "--json"]:
 if args == ["--version"]:
     require("GEMINI_API_KEY" not in os.environ)
     require(home != operator and Path.cwd() == home)
-    require(not any(var.startswith("XDG_") for var in os.environ))
+    if home.name.startswith("compat-"):
+        require(Path(os.environ["XDG_CONFIG_HOME"]).parent == home)
+    else:
+        require(not any(var.startswith("XDG_") for var in os.environ))
     with (operator/"versions").open("a") as f:
         print("version", file=f)
     if (home.name.startswith("compat-") and scenario != "version") or scenario.startswith("1."):
@@ -151,13 +166,16 @@ init = {"model":"other" if scenario=="model" else model,
         "permission_mode":"auto" if scenario=="wrong-mode" else "strict"}
 if quota:
     init["cwd"] = "/other" if scenario=="wrong-cwd" else "/work"
+    if scenario == "changed-home":
+        (operator/"state/ask-agent-agy/formal-quota-v1/changed").touch()
     if scenario != "no-tools":
         init["tools"] = ["finish","run_command"] if scenario=="extra-tool" else ["finish"]
 emit({"event":"init","conversation_id":sid, "init":init})
 msg = sys.stdin.readline()
 if not msg:
     sys.exit()
-require(json.loads(msg)["message"]["content"] == "private prompt")
+expected = "café\r\nline\n" if scenario == "utf8" else "private prompt"
+require(json.loads(msg)["message"]["content"] == expected)
 log("dispatch")
 print("fixture-key: private prompt", file=sys.stderr)
 if scenario == "partial":
@@ -207,6 +225,14 @@ adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 adapter.NIX_STORE = Path.home()
 adapter.BWRAP = str(Path.home()/"sandbox")
+scenario = (Path.home()/"scenario").read_text()
+if scenario == "aged":
+    from types import SimpleNamespace
+    times = iter([10, 40])
+    adapter.time = SimpleNamespace(clock_gettime=lambda clock: next(times), CLOCK_BOOTTIME=7)
+if scenario == "grant-expired":
+    claim = adapter.claim_quota_review
+    adapter.claim_quota_review = lambda *args: claim(*args) - 121
 adapter.main()
 """)
         self.binary = self.home/"reviewer"
@@ -520,8 +546,42 @@ adapter.main()
             self.assertEqual(self.counts()[-2:], ["probe", "init"])
             self.assertNotIn("dispatch", self.counts())
             self.assertIn(b"unexpected" if case != "wrong-mode" else b"native seat mismatch", result.stderr)
-            (self.state_file.parent/"brain/canary").unlink()
-            (self.state_file.parent/"brain").rmdir()
+
+    def test_late_guards_and_profile_contention_withhold_input(self):
+        self.create_quota_home()
+        fd = os.open(self.root/"formal-quota-v1", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.authorize()
+            self.assertNotEqual(self.call("available", mode="quota", operator=False).returncode, 0)
+            self.assertEqual(self.counts(), [])
+        finally:
+            os.close(fd)
+        for case in ("aged", "grant-expired", "changed-home"):
+            self.authorize()
+            result = self.call(case, mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"unexpected" if case == "changed-home" else b"expired", result.stderr)
+            self.assertEqual(self.counts()[-2:], ["probe", "init"])
+            self.assertNotIn("dispatch", self.counts())
+        self.assertTrue(all(r["status"] == "preflight" for r in self.receipts()))
+
+    def test_two_clearances_share_no_runtime_or_prompt_normalization(self):
+        self.create_quota_home()
+        brain = self.state_file.parent/"brain"
+        brain.mkdir()
+        (brain/"canary").write_text("prior")
+        prompt = self.home/"frozen"
+        prompt.write_bytes("café\r\nline\n".encode())
+        for _ in range(2):
+            self.authorize(prompt_sha256=hashlib.sha256(prompt.read_bytes()).hexdigest())
+            (self.home/"scenario").write_text("utf8")
+            result = subprocess.run([str(self.entry), "agy", "--agy-reviewer", "--agy-route", "quota",
+                                     "-m", MODEL, "-f", str(prompt)], env=self.env, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((brain/"canary").read_text(), "prior")
+        self.assertEqual(self.counts(), ["probe", "init", "dispatch"] * 2)
+        self.assertEqual(len((self.home/"compat-checks").read_text().splitlines()), 6)
 
     def test_quota_clearance_allows_only_one_fresh_dispatch(self):
         self.create_quota_home()

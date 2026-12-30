@@ -82,9 +82,12 @@ Only a full window may omit its reset. No quota result selects a key.
 Leave the seat EMPTY unless these conditions hold together.
 
 1. The account owner signs in privately in the isolated home and confirms
-   the existing subscription for that account. Use the same isolated Linux
-   home for login, quota and review, without the operator home or keyring.
-   Require a new positive quota reading before dispatch,
+   the existing subscription for that account. Use the host's isolated
+   login helper, with no operator home or keyring. Login and quota share
+   the private home. Each review starts in a fresh temporary home with
+   only the validated sign-in files mounted read-only. Compatibility
+   checks run in a separate empty sandbox. Require positive quota
+   sampled less than 30 seconds before prompt submission,
    an empty `modelProvider` and no key, proxy or alternate provider.
 2. In the same sitting the owner confirms AI credit overages are off in
    Settings → Usage → Model Credits. Force `useG1Credits: false` on every

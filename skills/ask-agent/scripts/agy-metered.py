@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -24,6 +25,7 @@ DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
 NIX_STORE = Path("/nix/store")
 BWRAP = "/usr/bin/bwrap"
+MAX_QUOTA_AGE = 30
 SIGNIN_FILES = {"antigravity-oauth-token", "antigravity-oauth-token-unified-session"}
 REVIEW_HEAD = b"ref: refs/heads/review\n"
 
@@ -303,10 +305,10 @@ def approved_quota_binary():
 
 def quota_compatibility(binary, workspace):
     """Check the CLI surface on every patch. This does not qualify inference."""
-    env = {"HOME": str(workspace), "PATH": os.environ.get("PATH", os.defpath)}
+    command = quota_sandbox(binary, workspace)
 
     def output(*args):
-        result = subprocess.run([binary, *args], cwd=workspace, env=env,
+        result = subprocess.run([*command, *args], cwd=workspace, env={},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, timeout=15)
         if result.returncode:
@@ -328,16 +330,25 @@ def quota_compatibility(binary, workspace):
 
 
 def quota_sandbox(binary, profile, workspace=None):
-    """Match the isolated login home. No host home, runtime sockets or session bus."""
+    """No host home, runtime sockets or session bus. A fresh home for model input."""
     args = [BWRAP, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
-            "--clearenv", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-            "--bind", str(profile), "/reviewer"]
+            "--clearenv", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     for path in ("/nix/store", "/lib/x86_64-linux-gnu", "/lib64/ld-linux-x86-64.so.2",
                  "/etc/ssl/certs/ca-certificates.crt", "/etc/resolv.conf", "/etc/hosts",
                  "/etc/nsswitch.conf"):
         args += ["--ro-bind", path, path]
     if workspace:
+        # Never mount the account's brain, logs or conversations into a
+        # fresh review. A CLI that needs to rewrite its login must refuse.
+        args += ["--perms", "0700", "--tmpfs", "/reviewer"]
+        login = [Path(".gemini/antigravity-cli")/name for name in sorted(SIGNIN_FILES)]
+        for relative in [*login, Path("config/antigravity/credential-user-scope")]:
+            if (profile/relative).exists():
+                private_signin_file(profile/relative)
+                args += ["--ro-bind", str(profile/relative), str(Path("/reviewer")/relative)]
         args += ["--ro-bind", str(workspace), "/work"]
+    else:
+        args += ["--bind", str(profile), "/reviewer"]
     args += ["--chdir", "/work" if workspace else "/reviewer"]
     for name, value in dict(HOME="/reviewer", PATH="/bin", LANG="C.UTF-8",
                             SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt",
@@ -369,8 +380,9 @@ def reviewer_quota(binary, profile):
                                stderr=subprocess.DEVNULL, timeout=15)
         if probe.returncode:
             raise Refused("isolated reviewer quota unavailable")
+        sampled = time.clock_gettime(time.CLOCK_BOOTTIME)
         validate_reviewer_home(profile, quota=True)
-        yield json.loads(probe.stdout)
+        yield json.loads(probe.stdout), sampled
 
 
 def reviewer_directory(path, allowed, *, exact=False):
@@ -561,7 +573,7 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                 receipt["cli_version"] = quota_compatibility(binary, workspace)
             expires = claim_quota_review(root, call, binary, model, prompt, digest)
             profile = path/"formal-quota-v1"
-            quota = resources.enter_context(reviewer_quota(binary, profile))
+            quota, sampled = resources.enter_context(reviewer_quota(binary, profile))
         else:
             binary = shutil.which("agy")
             if not binary or not Path(binary).is_absolute():
@@ -649,13 +661,19 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                         if native.get("cwd") != "/work" or native.get("tools") != ["finish"]:
                             raise Refused("unexpected reviewer workspace or tools")
                         validate_reviewer_home(profile, quota=True)
-                        now = dt.datetime.now(dt.timezone.utc)
-                        if now.timestamp() >= expires or quota_route(quota, now, subscription_only=True) != route:
-                            raise Refused("reviewer clearance or quota expired")
                     receipt["conversation_id"] = sid
                     previous = reserved_resume if resume else reserve_session(root, sessions, sid, False, binding, call)
                     receipt["status"] = "submitted-outcome-unknown"
                     save(root, record, receipt)
+                    if quota_review:
+                        # Session reservation and fsync can block. Recheck
+                        # at the last boundary before the first prompt byte.
+                        receipt["status"] = "preflight"
+                        now = dt.datetime.now(dt.timezone.utc)
+                        if (now.timestamp() >= expires or quota_route(quota, now, subscription_only=True) != route
+                                or time.clock_gettime(time.CLOCK_BOOTTIME) - sampled >= MAX_QUOTA_AGE):
+                            raise Refused("reviewer clearance or quota expired")
+                        receipt["status"] = "submitted-outcome-unknown"
                     data, _ = child.communicate(message.encode(), timeout=900)
                 finally:
                     if child.poll() is None:
