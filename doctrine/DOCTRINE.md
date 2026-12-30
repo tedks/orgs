@@ -288,8 +288,12 @@ identifiers and private paths in the owner's restricted record. Cite only
 sanitized evidence publicly.
 
 File each open product question in the project's `open-questions` tracker
-component. Include options, recommendation, deciding authority, impact and
-source. Before another agent takes over, [transfer ownership](ROLES.md#work-handoff-any-hat)
+component and name who decides. If the decision is yours, record your
+choice and continue. If you want another view, include your recommendation
+and the date you will act on it. A question reserved to the CEO has no
+default and no timeout: it waits until answered.
+
+Before another agent takes over, [transfer ownership](ROLES.md#work-handoff-any-hat)
 in the roster. A receipt proves delivery only. A pause remains binding.
 Low context calls for compaction or an authorized pause.
 
@@ -509,6 +513,11 @@ The distilled form, packed verbatim into every role prompt:
 > blockers. Retirement closes a context window and gives the agent time of
 > its own. It is not a handoff and it briefs no one: another agent takes
 > over from the project record, never from a retirement record.
+> File each open product question in the project's `open-questions` tracker
+> component and name who decides. If the decision is yours, record your
+> choice and continue. If you want another view, include your recommendation
+> and the date you will act on it. A question reserved to the CEO has no
+> default and no timeout: it waits until answered.
 > Before retirement, finish any work handoff in the repository, tracker
 > or owner's record. Hand every open change to a named owner or close it
 > with the reason. Leave evidence, holds, uncertain effects and the next
