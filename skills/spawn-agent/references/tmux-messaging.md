@@ -32,7 +32,11 @@ After any possible Enter, retry only looks for confirmation. An invisible
 queue may still contain the message. A new paste requires either no prior
 input or a verified `draft-removed` resolution with zero attempted Enters
 and a clear transcript. A late receipt can return `blocking_attempt_id`
-when a previous draft still needs independent resolution.
+when a previous draft still needs independent resolution. Confirmation-only
+retries consult cached and native receipts. They never infer success from
+a screen that could contain old or truncated rows. On `message-unconfirmed`,
+`prior_input_possible=true` warns that zero new inputs says nothing about
+the original attempt. Keep the same ID.
 
 Only a foreground client bound to the selected terminal can supply a log.
 Read complete events beyond the saved boundary on that same file. A missing
@@ -67,7 +71,8 @@ attempt still needs independent resolution before new input.
    visible text cannot match the payload through this handling.
 4. After the settling delay, send Enter only with fresh evidence of this
    attempt's input. A cursor move during capture discards the sample while
-   polling. The immediate pre-Enter check still requires a coherent frame.
+   polling. If that happens at the final check for ordinary input, require
+   a new matching poll and a coherent confirmation before the same deadline.
    Identified messages stop at one Enter to protect against a delayed queue
    update. Byte-exact delivery allows one bounded Enter-only retry
    while the same input remains. When the composer empties, only wait for a

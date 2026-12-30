@@ -1318,42 +1318,48 @@ class Message:
         except OSError:
             result["message_cache"] = "write-failed"
 
+    def previous_attempt(self):
+        name = self.record.get("attempt", "")
+        if (isinstance(name, str) and ATTEMPT_ID.fullmatch(name)
+                and name.startswith(self.record["binding"]["receiver"] + "-")):
+            path = self.root / name
+            try:
+                if PasteJournal.read_record(path, "attempt").get("message_id") == self.id:
+                    try:
+                        return path, PasteJournal.read_record(path, "resolution").get("disposition")
+                    except FileNotFoundError:
+                        return path, None
+            except (AttributeError, OSError, ValueError):
+                pass
+        return None, None
+
     def prior(self):
-        if self.record.get("receipt") in ("submitted", "queued"):
-            return {"status": "delivered", "receipt": self.record["receipt"],
-                    "enters": 0, "input_method": "none", "evidence": "prior-receipt"}
-        if self.retry and "cursor" in self.record:
-            state = self.observe()
-            attempt = self.record.get("attempt", "")
-            resolution = None
-            pending = False
-            if (isinstance(attempt, str) and ATTEMPT_ID.fullmatch(attempt)
-                    and attempt.startswith(self.record["binding"]["receiver"] + "-")):
-                path = self.root / attempt
-                try:
-                    if PasteJournal.read_record(path, "attempt").get("message_id") == self.id:
-                        pending = True
-                        resolution = PasteJournal.read_record(path, "resolution").get("disposition")
-                except (AttributeError, OSError, ValueError):
-                    pass
+        if not self.retry:
+            return None
+        cached = self.record.get("receipt")
+        if cached not in ("submitted", "queued") and "cursor" not in self.record:
+            return None
+        path, resolution = self.previous_attempt()
+        state = "cached" if cached in ("submitted", "queued") else self.observe()
+        if state in ("received", "cached"):
+            result = {"status": "delivered", "receipt": cached if state == "cached" else "submitted",
+                      "enters": 0, "input_method": "none",
+                      "evidence": "prior-receipt" if state == "cached" else "receiver-transcript"}
+            if path and resolution is None:
+                result["blocking_attempt_id"] = path.name
             if state == "received":
-                result = {"status": "delivered", "receipt": "submitted", "enters": 0,
-                          "input_method": "none", "evidence": "receiver-transcript"}
-                if resolution is None and pending:
-                    result["blocking_attempt_id"] = attempt
                 self.accepted(result)
-                return result
-            # Queued input can be invisible until the receiver starts a turn.
-            # Only an independently removed, never-submitted draft is replayable.
-            if state == "absent" and resolution == "draft-removed":
-                try:
-                    outcome = PasteJournal.read_record(path, "outcome")
-                    if outcome.get("enters") == 0 and outcome.get("submit_not_attempted") is True:
-                        return None
-                except (AttributeError, OSError, ValueError):
-                    pass
-            raise DeliveryError("message-unconfirmed")
-        return None
+            return result
+        # Queued input can be invisible until the receiver starts a turn.
+        # Only an independently removed, never-submitted draft is replayable.
+        if state == "absent" and resolution == "draft-removed":
+            try:
+                outcome = PasteJournal.read_record(path, "outcome")
+                if outcome.get("enters") == 0 and outcome.get("submit_not_attempted") is True:
+                    return None
+            except (AttributeError, OSError, ValueError):
+                pass
+        raise DeliveryError("message-unconfirmed")
 
     def observe(self):
         cursor = self.record.get("cursor")
@@ -1725,6 +1731,7 @@ class Sender:
         last_enter = None
         input_disappeared = False
         max_enters = 1 if literal or self.agy or self.message else 2
+        reconfirm = False
         next_probe = start
         accepted_forms = {self.agy_text if self.agy else normalized(self.payload)}
         collapsed = None
@@ -1744,6 +1751,8 @@ class Sender:
                 evidence_since = now
                 self.sleep(min(self.o.poll_interval, max(0, deadline - now)))
                 continue
+            if reconfirm and current.fingerprint() != owned:
+                raise DeliveryError("input-changed-before-enter", 3)
             receipt = records(frame, current, archived_codex_status=self.codex_fallback_footer)
             if self.diagnostic is not None:
                 self.diagnostic.predicate("receipt_new", False)
@@ -1805,7 +1814,19 @@ class Sender:
                     if literal:
                         self.verify_literal_exit()
                     # Refresh receipt AND input immediately before each Enter.
-                    confirm, live = self.sample()
+                    ordinary = not (literal or self.agy or self.typed or self.enters
+                                    or self.payload.lstrip().startswith(("/", "!")))
+                    confirm, live = self.sample(polling=ordinary)
+                    if ordinary and confirm.cursor_moved:
+                        # A discarded capture cannot authorize Enter. Start a
+                        # new poll and confirmation for the same draft only.
+                        reconfirm = True
+                        evidence_since = self.clock()
+                        self.sleep(min(self.o.poll_interval, max(0, deadline - evidence_since)))
+                        continue
+                    reconfirm = False
+                    if ordinary and self.clock() >= deadline:
+                        raise DeliveryError("receipt-timeout", 3)
                     fresh = records(confirm, live, archived_codex_status=self.codex_fallback_footer)
                     if self.message and self.message.visible(fresh):
                         raise DeliveryError("message-already-visible", 3)
@@ -2075,6 +2096,8 @@ def main():
                   "enters": sender.enters if sender else 0}
         if message is not None:
             result["message_id"] = message.id
+            if reason == "message-unconfirmed":
+                result["prior_input_possible"] = True
         if o.verify_compact and pasted:
             code = 3
             refused = reason == "compact-refused"

@@ -359,7 +359,8 @@ def bordered(text=None, *, history='', width=80, cursor=2):
 
 class BorderedComposerTests(unittest.TestCase):
     def test_busy_collapsed_paste_during_cursor_redraw(self):
-        for receipt in ('submitted', 'queued', 'moving', 'resize', 'mode', 'confirm'):
+        for receipt in ('submitted', 'queued', 'moving', 'resize', 'mode',
+                        'confirm', 'changed', 'unstable'):
             with self.subTest(receipt=receipt):
                 t = Terminal(payload='word ' * 282 + 'ok')
                 samples = 0
@@ -384,7 +385,11 @@ class BorderedComposerTests(unittest.TestCase):
                     before = after = f'{f.x}:95:190:99:0:codex'
                     if marker:
                         samples += 1
-                        if receipt == 'moving' or samples in (1, 3) or (receipt == 'confirm' and samples == 6):
+                        if receipt == 'changed' and samples > 6:
+                            raw = raw.replace(marker, 'unrelated draft')
+                        if (receipt == 'moving' or samples in (1, 3)
+                                or (receipt in ('confirm', 'changed') and samples == 6)
+                                or (receipt == 'unstable' and samples >= 6)):
                             before = '2:95:190:99:0:codex'
                             if receipt == 'resize':
                                 before = '2:95:189:99:0:codex'
@@ -400,14 +405,18 @@ class BorderedComposerTests(unittest.TestCase):
                     return m.Tmux.frame(transport)
 
                 t.frame = capture
-                if receipt in ('submitted', 'queued'):
-                    self.assertEqual(deliver(t)['receipt'], receipt)
+                if receipt in ('submitted', 'queued', 'confirm'):
+                    self.assertEqual(deliver(t)['receipt'], 'queued' if receipt == 'queued' else 'submitted')
                     self.assertEqual(t.actions, ['paste', 'Enter'])
+                    if receipt == 'confirm':
+                        self.assertGreaterEqual(samples, 8)
                 else:
-                    reason = 'paste-not-observed' if receipt == 'moving' else 'unsupported-layout'
+                    reason = {'moving': 'paste-not-observed', 'changed': 'input-changed-before-enter',
+                              'unstable': 'receipt-timeout'}.get(receipt, 'unsupported-layout')
                     with self.assertRaisesRegex(m.DeliveryError, reason):
                         deliver(t)
                     self.assertEqual(t.actions, ['paste'])
+                    self.assertLessEqual(t.now - t.paste_at, 12)
 
     def test_unbordered_rotating_hint_keeps_legacy_behavior(self):
         hint = '\x1b[2mExplain this codebase\x1b[0m'
@@ -1638,6 +1647,7 @@ class PasteJournalTests(unittest.TestCase):
                 retry.history = '• Messages to be submitted after next tool call\n  ↳ ' + text + '\n\n'
             code, detail = self.send(retry, '--retry-id', result['message_id'])
             self.assertEqual((code, detail['reason'], retry.actions), (2, 'message-unconfirmed', []))
+            self.assertTrue(detail['prior_input_possible'])
 
     def test_pre_input_deferral_checks_truncated_queue_before_reusing_id(self):
         t = Terminal(draft='busy')
@@ -1791,6 +1801,9 @@ class PasteJournalTests(unittest.TestCase):
         code, proof = self.send(retry, '--retry-id', pending['message_id'])
         self.assertEqual((code, proof['blocking_attempt_id'], retry.actions),
                          (0, pending['attempt_id'], []))
+        code, cached = self.send(retry, '--retry-id', pending['message_id'])
+        self.assertEqual((code, cached['blocking_attempt_id'], cached['evidence'], retry.actions),
+                         (0, pending['attempt_id'], 'prior-receipt', []))
         self.assertEqual(self.send(retry, '--identify')[1]['reason'], 'unresolved-paste')
 
     def test_only_matching_new_native_user_text_counts(self):
