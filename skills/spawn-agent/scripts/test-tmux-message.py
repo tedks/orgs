@@ -384,7 +384,9 @@ class BorderedComposerTests(unittest.TestCase):
             f = bordered()
             f.raw = f.raw.replace(old, new)
             self.assertFalse(m.empty_composer(f, m.composer(f)))
-        for f in (bordered(cursor=3), bordered(width=0)):
+        unknown_width = bordered()
+        unknown_width.width = 0
+        for f in (bordered(cursor=3), unknown_width):
             self.assertFalse(m.empty_composer(f, m.composer(f)))
 
     def test_box_loss_or_resize_stops_before_enter(self):
