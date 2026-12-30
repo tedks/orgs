@@ -134,7 +134,10 @@ emit({"event":"result", "result":{"status":"SUCCESS", "conversation_id":sid, "nu
 
 class Metered(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        # A sandbox may map root-owned ancestors of the default temp dir
+        # to an unknown uid. Use its designated private mount directly:
+        # tempfile's automatic search can silently fall back to another path.
+        self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("AGY_TEST_TMPDIR"))
         self.addCleanup(self.temp.cleanup)
         self.home = Path(self.temp.name)
         cli = self.home/"agy"
