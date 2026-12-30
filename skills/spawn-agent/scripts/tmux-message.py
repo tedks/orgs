@@ -101,10 +101,11 @@ class Input:
     harness: str = ""
     agy_model: str = ""
     agy_hint: str = ""
+    bordered: bool = False
 
     def fingerprint(self):
         # Relative cursor: output scrolling above the input is not human typing.
-        return self.kind, self.text, self.cursor, self.harness
+        return self.kind, self.text, self.cursor, self.harness, self.bordered
 
 
 DIAGNOSTIC_SCHEMA = "tmux-message-structure-v1"
@@ -510,6 +511,42 @@ def agy_records(frame, inp, *, visible_only=False):
     return records
 
 
+CODEX_PLACEHOLDER = "Ask Codex to do anything"
+
+
+def codex_bordered_box(frame, idx):
+    """Return the lower rule row of a measured bordered Codex composer, else None.
+
+    Codex 0.177.4 draws full-width rules directly above and below a flush-left
+    bold prompt, with the model/context footer directly under the lower rule
+    and no blank separator. Require that whole shape at the known pane width;
+    any other arrangement keeps the older layout rules.
+    """
+    if frame.width <= 0 or idx < 1:
+        return None
+    lines = styles.strip_ansi(frame.raw).splitlines()
+    raw = frame.raw.splitlines()
+    rule = "─" * frame.width
+    if (idx >= len(lines) or len(raw) != len(lines) or lines[idx - 1] != rule
+            or not lines[idx].startswith("›")
+            or not styles.sgr_span(raw[idx], "›", "bold")):
+        return None
+    lower = next((i for i in range(idx + 1, len(lines)) if lines[i] == rule), None)
+    if lower is None or lower + 1 >= len(lines) or not re.fullmatch(
+            r"  [^›❯]+ · Context [0-9]{1,3}% left(?: · [^›❯]+)?", lines[lower + 1]):
+        return None
+    # Hard-newline and wrapped continuations are indented; a blank pasted
+    # line is trimmed to nothing by capture.
+    if any(row and not row.startswith("  ") for row in lines[idx + 1:lower]):
+        return None
+    # Only the measured one- or two-row status footer may follow.
+    tail = [row for row in lines[lower + 1:] if row.strip()]
+    if (len(tail) > 2 or any(not row.startswith("  ") or any(glyph in row for glyph in "›❯")
+                             for row in tail)):
+        return None
+    return lower
+
+
 def composer(frame, expected_codex_text=None, expected_codex_footer=None):
     if frame.command == "agy":
         return agy_composer(frame)
@@ -527,6 +564,7 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
     candidates = [(i, PROMPT.match(line)) for i, line in enumerate(lines) if i <= frame.y and PROMPT.match(line)]
     for idx, match in reversed(candidates):
         glyph, first = match.groups()
+        bordered = None
         if glyph == "❯":
             shape = styles.claude_composer_frame(frame.raw, frame.y)
             if shape is None or shape[0] != idx:
@@ -535,14 +573,17 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
             harness = "claude"
         else:
             footers = [i for i in range(idx + 1, len(lines)) if FOOTER.match(lines[i])]
-            if footers:
+            bordered = codex_bordered_box(frame, idx)
+            if bordered is not None:
+                end = bordered
+            elif footers:
                 end = footers[0]
             else:
                 # An idle Codex placeholder with the cursor at its start is
                 # still a composer when the single status row changes wording.
                 # Require the measured blank separator and indented final
                 # status row; arbitrary transcript/choice rows stay unknown.
-                ghost = (first in {"", "Ask Codex to do anything"}
+                ghost = (first in {"", CODEX_PLACEHOLDER}
                          and (not first or styles.dim_span(raw[idx], first))
                          and frame.x == 2)
                 status = next((i for i in range(len(lines) - 1, idx, -1)
@@ -578,7 +619,8 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
         cursor = (frame.x, frame.y - idx)
         kind = "empty" if not text.strip() else "text"
         if text and frame.y == idx and frame.x <= len(match.group(0)) - len(first):
-            if harness == "codex" and styles.dim_span(raw[idx], first):
+            if (harness == "codex" and (bordered is None or first == CODEX_PLACEHOLDER)
+                    and styles.dim_span(raw[idx], first)):
                 kind = "empty"
                 text = ""
             elif (harness == "claude" and
@@ -589,16 +631,19 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
                 # probe in ready() must verify that the text disappears
                 # before any paste is authorized.
                 kind = "suggestion"
-        return Input(kind, text, idx, end, cursor, harness)
+        return Input(kind, text, idx, end, cursor, harness, bordered=bordered is not None)
     return Input("unknown")
 
 
 def compact_prompt_row(frame, inp):
     # The shared parser trims whitespace. Keep the prompt row untrimmed and
-    # require exactly one empty separator between that row and its footer.
+    # require exactly one empty separator between that row and its footer,
+    # or the bordered layout's lower rule directly under the single row.
+    rows = styles.strip_ansi(frame.raw).splitlines()
+    if inp.bordered:
+        return rows[inp.start] if inp.end == inp.start + 1 else None
     if inp.end != inp.start + 2:
         return None
-    rows = styles.strip_ansi(frame.raw).splitlines()
     return rows[inp.start] if not rows[inp.start + 1] else None
 
 
@@ -606,7 +651,14 @@ def compact_input_is_empty(frame, inp):
     if inp.kind != "empty" or inp.cursor != (2, 0):
         return False
     row = compact_prompt_row(frame, inp)
-    return row is not None and not PROMPT.match(row).group(2).isspace()
+    if row is None:
+        return False
+    shown = PROMPT.match(row).group(2)
+    if inp.bordered:
+        # The bordered box is accepted only with its measured dim default
+        # placeholder, already verified dim by composer(), or nothing.
+        return shown in {"", CODEX_PLACEHOLDER}
+    return not shown.isspace()
 
 
 def empty_composer(frame, inp):
@@ -644,6 +696,12 @@ def records(frame, inp, archived_codex_status=None):
     # observed before paste as an exclusion in that case.
     composer_statuses = {status for status in (observed_status, archived_codex_status)
                          if status is not None}
+    # The bordered Codex box's upper rule belongs to the live input, not the
+    # transcript. Codex separates a real submitted row from it with at least
+    # one blank row; its slash-command popup sits directly on the rule.
+    live_top = None
+    if inp.bordered:
+        live_top = prefix_len + inp.start - 1
     queued = False
     for index, line in enumerate(lines):
         if QUEUE.search(line):
@@ -663,7 +721,10 @@ def records(frame, inp, archived_codex_status=None):
                 break
             text += "\n" + lines[end][2:].rstrip()
             end += 1
-        following = next((row for row in lines[end:] if row.strip()), "")
+        following_at = next((j for j in range(end, len(lines)) if lines[j].strip()), None)
+        following = lines[following_at] if following_at is not None else ""
+        if following_at is not None and following_at == live_top and following_at > end:
+            following = ""
         previous = next((row for row in reversed(lines[:index]) if row.strip()), "")
         # Full-screen redraw can archive an UNSENT input box in scrollback.
         # Its footer/rules still identify it as a composer, not a receipt.
@@ -1068,6 +1129,7 @@ class Sender:
         self.attempt = None
         self.blocking_attempt = None
         self.codex_fallback_footer = None
+        self.codex_box_width = None
         self.agy = getattr(options, "expect_agy", False)
         self.agy_text = payload.removesuffix("\n")
         self.agy_footer = getattr(options, "agy_footer", None)
@@ -1091,6 +1153,11 @@ class Sender:
         inp = composer(frame,
                        self.payload if self.pasted and self.codex_fallback_footer else None,
                        self.codex_fallback_footer)
+        # A matching label in a replacement menu is not our paste. Once we
+        # have established a box, never downgrade to unboxed input evidence.
+        if self.codex_box_width is not None:
+            if not inp.bordered or frame.width != self.codex_box_width:
+                raise DeliveryError("unsupported-layout", 3 if self.pasted else 2)
         if self.agy:
             if self.agy_geometry and frame.width and (frame.width, frame.height) != self.agy_geometry:
                 raise DeliveryError("pane-geometry-changed", 3 if self.pasted else 2)
@@ -1305,6 +1372,8 @@ class Sender:
                 self.blocking_attempt = blocked[0].name
                 raise DeliveryError("unresolved-paste")
         initial, inp = self.ready()
+        if inp.bordered:
+            self.codex_box_width = initial.width
         if inp.harness == "agy":
             self.agy = True
             self.agy_footer = inp.agy_model
@@ -1332,7 +1401,7 @@ class Sender:
             raise DeliveryError("input-changed-before-paste")
         if self.agy and "\n" in self.agy_text and check.agy_hint != "? for shortcuts":
             raise DeliveryError("unsupported-agy-multiline-queue")
-        if check.harness == "codex":
+        if check.harness == "codex" and self.codex_box_width is None:
             rows = styles.strip_ansi(before.raw).splitlines()
             if check.end < len(rows) and not FOOTER.match(rows[check.end]):
                 self.codex_fallback_footer = rows[check.end]

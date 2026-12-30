@@ -348,6 +348,87 @@ class AgySenderTests(unittest.TestCase):
             self.assertEqual(terminal.actions, ["paste", "Enter"])
 
 
+def bordered(text=None, *, history='', width=80, cursor=2):
+    rule = '─' * width + '\n'
+    if text is None:
+        text = '\x1b[2mAsk Codex to do anything\x1b[0m'
+    raw = (rule + '\x1b[1m›\x1b[0m ' + text + '\n' + rule
+           + '  Model · Context 42% left · branch\n  ← for agents · ? for shortcuts\n')
+    return m.Frame(raw, cursor, 1, history + raw, width=width)
+
+
+class BorderedComposerTests(unittest.TestCase):
+    def test_unbordered_rotating_hint_keeps_legacy_behavior(self):
+        hint = '\x1b[2mExplain this codebase\x1b[0m'
+        old = m.Frame('› ' + hint + '\n\n  Model · Context 42% left\n', 2, 0, width=80)
+        self.assertTrue(m.empty_composer(old, m.composer(old)))
+        box = bordered(hint)
+        self.assertFalse(m.empty_composer(box, m.composer(box)))
+
+    def test_multiline_and_collapsed_pastes_while_working(self):
+        for collapsed in (True, False):
+            t = Terminal(payload='first\n\nlast')
+            def capture():
+                history = ('› first\n  last\n\n' if t.enters else '')
+                text = t.draft.replace('\n', '\n  ')
+                if collapsed and text:
+                    text = f'[Pasted Content {len(t.payload)} chars]'
+                f = bordered(text or None, cursor=2 + len(text.split('\n')[-1].lstrip()))
+                f.y += text.count('\n')
+                f.raw = f.raw.replace('← for agents · ? for shortcuts', 'tab to queue message')
+                f.history = history + f.raw
+                return f
+            t.frame = capture
+            self.assertEqual(deliver(t)['receipt'], 'submitted')
+            self.assertEqual(t.actions, ['paste', 'Enter'])
+
+    def test_fresh_receipt_before_live_rule(self):
+        for hint in (None, ''):
+            t = Terminal()
+            def capture():
+                history = '› hello\n\n' if t.enters else ''
+                return bordered(t.draft or hint, history=history, cursor=2 + len(t.draft))
+            t.frame = capture
+            self.assertEqual(deliver(t)['receipt'], 'submitted')
+            self.assertEqual(t.actions, ['paste', 'Enter'])
+
+    def test_draft_or_choice_at_home_blocks_paste(self):
+        for text in ('my draft', 'Ask Codex to do anything', '  ', '\n  note',
+                     '1. Accept', '\x1b[2m2. Cancel\x1b[0m', '[Pasted Content 55 chars]'):
+            with self.subTest(text=text):
+                t = Terminal()
+                t.frame = lambda: bordered(text)
+                with self.assertRaises(m.DeliveryError):
+                    deliver(t)
+                self.assertEqual(t.actions, [])
+
+    def test_incomplete_box_is_not_empty(self):
+        for old, new in (('─' * 80, '─' * 79), ('\x1b[1m', ''), (' · Context', ' / Remaining'),
+                         ('for shortcuts', 'Esc to cancel'), ('← for agents', '› Choice')):
+            f = bordered()
+            f.raw = f.raw.replace(old, new)
+            self.assertFalse(m.empty_composer(f, m.composer(f)))
+        unknown_width = bordered()
+        unknown_width.width = 0
+        for f in (bordered(cursor=3), unknown_width):
+            self.assertFalse(m.empty_composer(f, m.composer(f)))
+
+    def test_box_loss_or_resize_stops_before_enter(self):
+        for replacement in (screen('hello'), bordered('hello', width=79, cursor=7)):
+            t = Terminal()
+            t.frame = lambda: replacement if t.pastes else bordered()
+            with self.assertRaisesRegex(m.DeliveryError, 'unsupported-layout'):
+                deliver(t)
+            self.assertEqual(t.actions, ['paste'])
+
+    def test_popup_and_archived_draft_are_not_receipts(self):
+        live = bordered(history='› hello\n\n')
+        self.assertEqual(m.records(live, m.composer(live))[('submitted', 'hello')], 1)
+        for history in ('› hello\n', bordered('hello').raw, '─' * 80 + '\n› hello\n\n'):
+            f = bordered(history=history)
+            self.assertNotIn(('submitted', 'hello'), m.records(f, m.composer(f)))
+
+
 class DeliveryTests(unittest.TestCase):
     def test_literal_and_typed_modes_conflict_before_input(self):
         t = ClaudeExitTerminal()
