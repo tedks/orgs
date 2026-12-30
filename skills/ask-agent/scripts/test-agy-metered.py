@@ -27,14 +27,26 @@ def require(value):
     if not value:
         sys.exit(99)
 if args == ["usage", "--json"]:
-    require(home == operator)
+    if home != operator:
+        require(home == operator/"state/ask-agent-agy/formal-quota-v1")
+        require(Path.cwd() == home and not sys.stdin.read())
+        require(all(Path(os.environ["XDG_"+k+"_HOME"]) == home/k.lower()
+                    for k in ("CONFIG", "DATA", "STATE", "CACHE")))
+        require("GOOGLE_GEMINI_BASE_URL" not in os.environ)
+        require(not (home/".agents").exists())
     require("GEMINI_API_KEY" not in os.environ)
     log("probe")
+    if scenario == "signed-out":
+        sys.exit(1)
     buckets = [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0,
                 "reset_time": "2099-01-01T00:00:00Z"},
                {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
-    if scenario == "available":
+    if scenario in ("available", "disabled", "stale") or scenario.startswith("1."):
         buckets[0]["remaining_fraction"] = 0.7
+    if scenario == "disabled":
+        buckets[0]["disabled"] = True
+    if scenario == "stale":
+        buckets[0]["reset_time"] = "2000-01-01T00:00:00Z"
     if scenario == "oversize":
         buckets[0]["remaining_fraction"] = 10**400
     if scenario == "unknown":
@@ -50,7 +62,20 @@ if args == ["--version"]:
     require(not any(var.startswith("XDG_") for var in os.environ))
     with (operator/"versions").open("a") as f:
         print("version", file=f)
+    if (home.name.startswith("compat-") and scenario != "version") or scenario.startswith("1."):
+        print(scenario if scenario.startswith("1.") else "1.6.5")
+        sys.exit()
     print("1.5.27" if scenario == "version" else "1.5.26")
+    sys.exit()
+if args in (["--help"], ["help", "usage"]):
+    require(home != operator and Path.cwd() == home and not sys.stdin.read())
+    require("GEMINI_API_KEY" not in os.environ)
+    if args[0] == "--help":
+        print("  --agent\n  --model\n  --settings\n  --disable-slash-commands", file=sys.stderr)
+        print("  --input-format text, stream-json", file=sys.stderr)
+        print("  --output-format text" + ("" if scenario == "stream" else ", stream-json"), file=sys.stderr)
+    else:
+        print("  --json-schema" if scenario == "usage-flag" else "  --json  Output JSON")
     sys.exit()
 log("init")
 model = args[args.index("--model")+1]
@@ -252,6 +277,7 @@ class Metered(unittest.TestCase):
 
     def test_formal_subscription_refuses_before_startup(self):
         self.sid.write_text("existing\n")
+        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
         for mode, scenario in (("subscription", "ok"), ("quota", "available")):
             with self.subTest(mode=mode):
                 result = self.call(scenario, "--agy-reviewer", mode=mode)
@@ -268,9 +294,63 @@ class Metered(unittest.TestCase):
                             and len(r["profile_sha256"]) == 64
                             and r["status"] == "preflight" for r in self.receipts()))
 
-    def test_formal_quota_can_select_key_before_submission(self):
-        self.assertEqual(self.call("ok", mode="quota", operator=False).returncode, 0)
-        self.assertEqual(self.counts(), ["probe", "init", "dispatch"])
+    def test_formal_quota_never_selects_key_or_submits(self):
+        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        scenarios = ("ok", "unknown", "expired", "disabled", "stale", "signed-out")
+        for scenario in scenarios:
+            result = self.call(scenario, mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+        self.assertEqual(self.counts(), ["probe"] * len(scenarios))
+        self.assertTrue(all(r["route"] is None and r["status"] == "preflight"
+                            for r in self.receipts()))
+
+    def test_formal_quota_rechecks_cli_contract_on_patch_changes(self):
+        (self.root/"formal-quota-v1").mkdir(mode=0o700, parents=True)
+        self.assertNotEqual(self.call("1.6.5", "--agy-reviewer", mode="key").returncode, 0)
+        for scenario in ("1.5.26", "1.5.32", "1.6.4", "1.6.05", "1.6.5-rc", "1.7.0",
+                         "stream", "usage-flag"):
+            result = self.call(scenario, "--agy-reviewer", mode="quota")
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.counts(), [])
+        for patch in ("1.6.5", "1.6.6", "1.6.12"):
+            result = self.call(patch, "--agy-reviewer", mode="quota")
+            self.assertIn(b"pending effective policy verification", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(any(r.get("cli_version") == patch for r in self.receipts()))
+        self.assertEqual(self.counts(), ["probe"] * 3)
+
+    def test_formal_quota_never_falls_back_to_operator_home(self):
+        for case in ("missing", "symlink", "public", "operator-config"):
+            profile = self.root/"formal-quota-v1"
+            if case == "symlink":
+                profile.symlink_to(self.home, target_is_directory=True)
+            if case == "public":
+                profile.unlink()
+                profile.mkdir()
+                profile.chmod(0o755)
+            if case == "operator-config":
+                profile.chmod(0o700)
+                (profile/".gemini").symlink_to(self.home, target_is_directory=True)
+            result = self.call("available", "--agy-reviewer", mode="quota")
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.counts(), [])
+
+    def test_gemini_cli_is_not_a_dispatch_target(self):
+        result = subprocess.run([str(ENTRY), "gemini", "private prompt"], env=self.env,
+                                capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"Unknown agent", result.stderr)
+        self.assertEqual(self.counts(), [])
+
+    def test_reviewer_rule_is_finish_only(self):
+        helper = runpy.run_path(str(ENTRY.with_name("agy-metered.py")))
+        rule = helper["reviewer_agent"]()
+        header, body = rule.split(b"\n---\n")
+        self.assertEqual(header.splitlines()[4:],
+                         [b"subagent: false", b"tools: [finish]", b"commandExecutionPolicy: off",
+                          b"inheritMcp: false", b"inheritScopes: none"])
+        self.assertEqual(body, ENTRY.with_name("agy-reviewer-rule.md").read_bytes())
 
     def test_legacy_unmetered_review_refuses_without_startup(self):
         prompt = self.home/"prompt"
