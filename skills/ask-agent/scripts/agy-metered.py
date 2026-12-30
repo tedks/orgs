@@ -1,5 +1,5 @@
 """One native agy invocation in a neutral workspace, with private call accounting."""
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import datetime as dt
 import fcntl
 import hashlib
@@ -23,6 +23,8 @@ SEAT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a
 DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
 NIX_STORE = Path("/nix/store")
+BWRAP = "/usr/bin/bwrap"
+SIGNIN_FILES = {"antigravity-oauth-token", "antigravity-oauth-token-unified-session"}
 REVIEW_HEAD = b"ref: refs/heads/review\n"
 
 
@@ -158,6 +160,10 @@ def quota_route(blob, now, *, subscription_only=False):
                 type(row.get("disabled", False)) is not bool):
             raise Refused("invalid Gemini quota bucket")
         buckets[name] = None if row.get("disabled") else fraction
+        # A completely unused window may have no reset scheduled. Require
+        # future reset evidence for any partially consumed subscription bucket.
+        if subscription_only and 0 < fraction < 1 and "reset_time" not in row:
+            raise Refused("missing Gemini quota reset")
         if buckets[name] == 0 or (subscription_only and "reset_time" in row):
             reset = dt.datetime.fromisoformat(row["reset_time"].replace("Z", "+00:00"))
             if reset.tzinfo is None or reset <= now:
@@ -321,24 +327,50 @@ def quota_compatibility(binary, workspace):
     return version.decode("ascii")
 
 
+def quota_sandbox(binary, profile, workspace=None):
+    """Match the isolated login home. No host home, runtime sockets or session bus."""
+    args = [BWRAP, "--die-with-parent", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+            "--clearenv", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--bind", str(profile), "/reviewer"]
+    for path in ("/nix/store", "/lib/x86_64-linux-gnu", "/lib64/ld-linux-x86-64.so.2",
+                 "/etc/ssl/certs/ca-certificates.crt", "/etc/resolv.conf", "/etc/hosts",
+                 "/etc/nsswitch.conf"):
+        args += ["--ro-bind", path, path]
+    if workspace:
+        args += ["--ro-bind", str(workspace), "/work"]
+    args += ["--chdir", "/work" if workspace else "/reviewer"]
+    for name, value in dict(HOME="/reviewer", PATH="/bin", LANG="C.UTF-8",
+                            SSL_CERT_FILE="/etc/ssl/certs/ca-certificates.crt",
+                            XDG_CONFIG_HOME="/reviewer/config", XDG_DATA_HOME="/reviewer/data",
+                            XDG_STATE_HOME="/reviewer/state", XDG_CACHE_HOME="/reviewer/cache").items():
+        args += ["--setenv", name, value]
+    return [*args, binary]
+
+
+def private_signin_file(path):
+    # Only the native CLI handles contents. These are the file locations
+    # consulted by a signed-out 1.6.5 CLI without a session bus.
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+            info.st_nlink != 1 or info.st_mode & 0o077 or not info.st_size):
+        raise Refused("unsafe isolated sign-in state")
+
+
+@contextmanager
 def reviewer_quota(binary, profile):
-    """Probe only an independently provisioned private home, never the operator."""
+    """Hold the same home exclusively from the fresh probe through process exit."""
     if not profile.is_dir():
         raise Refused("isolated reviewer sign-in required")
     with private_dir(profile) as directory:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         validate_reviewer_home(profile, quota=True)
-        env = {"HOME": str(profile), "PATH": os.environ.get("PATH", os.defpath)}
-        for kind in ("CONFIG", "DATA", "STATE", "CACHE"):
-            env["XDG_" + kind + "_HOME"] = str(profile/kind.lower())
-        probe = subprocess.run([binary, "usage", "--json"], cwd=profile, env=env,
+        probe = subprocess.run([*quota_sandbox(binary, profile), "usage", "--json"], cwd=profile, env={},
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, timeout=15)
         if probe.returncode:
             raise Refused("isolated reviewer quota unavailable")
         validate_reviewer_home(profile, quota=True)
-        return quota_route(json.loads(probe.stdout), dt.datetime.now(dt.timezone.utc),
-                           subscription_only=True)
+        yield json.loads(probe.stdout)
 
 
 def reviewer_directory(path, allowed, *, exact=False):
@@ -374,11 +406,21 @@ def validate_reviewer_home(profile, *, quota=False):
     allowed = {".gemini", "config", "data", "state", "cache"}
     entries = reviewer_directory(profile, allowed if quota else allowed | {"workspace"})
     for shelf in entries & {"config", "data", "state", "cache"}:
-        reviewer_directory(profile/shelf, set())
+        if quota and shelf == "config":
+            config = profile/shelf
+            if reviewer_directory(config, {"antigravity"}):
+                if reviewer_directory(config/"antigravity", {"credential-user-scope"}):
+                    private_signin_file(config/"antigravity/credential-user-scope")
+        else:
+            reviewer_directory(profile/shelf, set())
+    if quota and ".gemini" not in entries:
+        raise Refused("isolated reviewer sign-in required")
     if ".gemini" not in entries:
         return
     gemini = profile/".gemini"
     entries = reviewer_directory(gemini, {"antigravity-cli", "config"})
+    if quota and "antigravity-cli" not in entries:
+        raise Refused("isolated reviewer sign-in required")
     if "antigravity-cli" in entries:
         # These native paths carry runtime data, not user customization inputs.
         cli = gemini/"antigravity-cli"
@@ -390,7 +432,14 @@ def validate_reviewer_home(profile, *, quota=False):
         }
         if quota:
             runtime.update({"media_cas", "updater", "last_check.timestamp"})
-        for name in reviewer_directory(cli, runtime):
+            runtime.update(SIGNIN_FILES)
+        contents = reviewer_directory(cli, runtime)
+        if quota and not contents & SIGNIN_FILES:
+            raise Refused("isolated reviewer sign-in required")
+        for name in contents:
+            if name in SIGNIN_FILES:
+                private_signin_file(cli/name)
+                continue
             info = (cli/name).lstat()
             if name == "cli.log" and stat.S_ISLNK(info.st_mode) and info.st_uid == os.getuid():
                 if re.fullmatch(r"log/cli-[0-9]{8}_[0-9]{6}\.log", os.readlink(cli/name)):
@@ -451,6 +500,28 @@ def prepare_reviewer(profile, agent, resume):
     return workspace
 
 
+def claim_quota_review(root, call, binary, model, prompt, digest):
+    """Consume one operator clearance, including on later refusal or interruption."""
+    claimed = call + ".clearance"
+    try:
+        os.rename("quota-review-once.json", claimed, src_dir_fd=root, dst_dir_fd=root)
+    except FileNotFoundError:
+        raise Refused("formal subscription unavailable without single-use clearance") from None
+    os.fsync(root)
+    info = os.stat(claimed, dir_fd=root, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 4096:
+        raise Refused("unsafe reviewer clearance")
+    approval = load_binding(root, claimed)
+    expires = approval.pop("expires", None)
+    now = dt.datetime.now(dt.timezone.utc).timestamp()
+    if (type(expires) is not int or not now < expires <= now + 900 or approval != {
+            "policy": "owner-confirmed-subscription-only-no-credits",
+            "binary": binary, "model": model, "profile_sha256": digest,
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest()}):
+        raise Refused("expired or mismatched reviewer clearance")
+    return expires
+
+
 def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, reviewer):
     # Only operator-owned runtime inputs reach agy. In particular, endpoint,
     # proxy, ADC and unrelated secret variables do not cross this boundary.
@@ -468,10 +539,12 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
     receipt = dict(version=1, call=call, policy=policy, model=model, route=None,
                    status="preflight", usage=None, cli_exit=None, exit=None)
     if reviewer:
-        receipt["profile"] = REVIEW_PROFILE
+        receipt["profile"] = "formal-quota-v1" if policy == "quota" else REVIEW_PROFILE
     save(root, record, receipt)
     print("ask-agent: call " + call, file=sys.stderr)
     reserved_resume = None
+    quota_review = reviewer and policy == "quota"
+    resources = ExitStack()
     try:
         if reviewer:
             agent_spec = reviewer_agent()
@@ -480,21 +553,27 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
         if policy == "subscription":
             receipt["route"] = "subscription"
             raise Refused("formal subscription unavailable pending isolated native authentication qualification")
-        if reviewer and policy == "quota":
+        if quota_review:
+            if resume:
+                raise Refused("single-use review requires a fresh conversation")
             binary = approved_quota_binary()
             with tempfile.TemporaryDirectory(prefix="compat-", dir=path) as workspace:
                 receipt["cli_version"] = quota_compatibility(binary, workspace)
-            receipt["route"] = reviewer_quota(binary, path/"formal-quota-v1")
-            # Even positive quota says nothing about effective authentication,
-            # credit spending or tool policy. Do not enter the operator path.
-            raise Refused("formal subscription unavailable pending effective policy verification")
-        binary = shutil.which("agy")
-        if not binary or not Path(binary).is_absolute():
-            raise Refused("trusted absolute agy executable required")
-        if reviewer:
-            qualify_legacy_key_reviewer(binary)
+            expires = claim_quota_review(root, call, binary, model, prompt, digest)
+            profile = path/"formal-quota-v1"
+            quota = resources.enter_context(reviewer_quota(binary, profile))
+        else:
+            binary = shutil.which("agy")
+            if not binary or not Path(binary).is_absolute():
+                raise Refused("trusted absolute agy executable required")
+            if reviewer:
+                qualify_legacy_key_reviewer(binary)
         with tempfile.TemporaryDirectory(prefix="ask-agent-neutral-", dir=path) as cwd:
-            if policy == "quota":
+            if quota_review:
+                route = quota_route(quota, dt.datetime.now(dt.timezone.utc), subscription_only=True)
+                if route != "subscription":
+                    raise Refused("subscription quota required")
+            elif policy == "quota":
                 # Native account discovery stays with the operator. The probe has no prompt or key.
                 probe = subprocess.run([binary, "usage", "--json"], cwd=cwd, env=quota_env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
@@ -514,7 +593,13 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                 reserved_resume = reserve_session(root, sessions, resume, True, binding, call)
             settings = dict(modelProvider="gemini" if route == "key" else "", toolPermission="strict",
                             allowNonWorkspaceAccess=False, permissions={"deny": DENY}, useG1Credits=False)
-            if reviewer:
+            command = [binary]
+            if quota_review:
+                agent = "formal-diff-review"
+                workspace = prepare_reviewer(Path(cwd), agent_spec, False)
+                command = quota_sandbox(binary, profile, workspace)
+                env = {}
+            elif reviewer:
                 agent = "formal-diff-review"
                 parent = path/REVIEW_PROFILE/digest
                 if resume:
@@ -540,7 +625,7 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                     "---\nUse the supplied text only. Return your answer directly.\n")
             if key:
                 env["GEMINI_API_KEY"] = key
-            args = [binary, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
+            args = [*command, "--agent", agent, "--model", model, "--settings", json.dumps(settings), "--disable-slash-commands",
                     "--input-format", "stream-json", "--output-format", "stream-json"]
             if resume:
                 args += ["--conversation", resume]
@@ -559,6 +644,14 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
                     finally:
                         signal.alarm(0)
                     sid = check_init(init, model, resume, agent)
+                    if quota_review:
+                        native = init["init"]
+                        if native.get("cwd") != "/work" or native.get("tools") != ["finish"]:
+                            raise Refused("unexpected reviewer workspace or tools")
+                        validate_reviewer_home(profile, quota=True)
+                        now = dt.datetime.now(dt.timezone.utc)
+                        if now.timestamp() >= expires or quota_route(quota, now, subscription_only=True) != route:
+                            raise Refused("reviewer clearance or quota expired")
                     receipt["conversation_id"] = sid
                     previous = reserved_resume if resume else reserve_session(root, sessions, sid, False, binding, call)
                     receipt["status"] = "submitted-outcome-unknown"
@@ -573,7 +666,10 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
             raise Refused("native process failed")
         if env.get("GEMINI_API_KEY") and env["GEMINI_API_KEY"] in reply:
             raise Refused("credential-shaped reply withheld")
-        save(sessions, sid, binding | cursor | {"call": call})
+        if quota_review:
+            save(sessions, sid, {"closed": True, "call": call})
+        else:
+            save(sessions, sid, binding | cursor | {"call": call})
         if sid_tmp:
             try:
                 Path(sid_tmp).write_text(sid + "\n")
@@ -598,6 +694,8 @@ def run_seat(policy, model, resume, sid_tmp, sid_file, root, sessions, path, rev
         receipt["exit"] = 1
         save(root, record, receipt)
         raise
+    finally:
+        resources.close()
 
 
 def interrupted(signum, frame):

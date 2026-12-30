@@ -242,24 +242,20 @@ For a foreign Google seat, pass the complete frozen foreign prompt to the
 isolated reviewer:
 
 ```sh
-env -u GEMINI_API_KEY agent-query.sh agy --agy-reviewer --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"
+env -u GEMINI_API_KEY AGY_REVIEWER_BINARY="$profile_binary" AGY_REVIEWER_APPROVAL="$approval_file" \
+  agent-query.sh agy --agy-reviewer --agy-route quota -m "$GOOGLE_LEAD_MODEL" -f "$FOREIGN_FILE" -S "$SID_FILE"
 ```
 
-Use the explicit Lead-tier Gemini model selected by host policy. The
-isolated quota preflight checks CLI compatibility and both quota windows.
-Leave the seat EMPTY until the reviewer can prove subscription-only access,
-credits disabled, finish as its only tool, commands off and no inherited
-MCP or scopes. Never fall back to a key, an operator profile or another CLI.
-
-The launcher supplies a dedicated diff-only rule and an isolated native
-profile. The older unmarked metered forms also use this profile. An older
-unmetered Google invocation leaves the seat EMPTY. Provide complete review
-instructions and diff inline. Keep numeric
+Use the explicit Lead-tier model selected by host policy. Require the
+[isolated Google reviewer conditions](../ask-agent/SKILL.md#formal-google-reviewer)
+including explicit single-use clearance for this prompt. Without them
+leave the seat EMPTY. Never fall back to a key, operator profile or another
+CLI. Provide complete review instructions and diff inline. Keep numeric
 usage in the private call receipt and record the actual model in the seat
 record. A nonzero exit, unknown usage, changed identity, or tool activity
 leaves the seat EMPTY. Never switch transports after an ambiguous submission.
-A warm round must keep the verified reviewer profile, model, route, and
-conversation. A new seat starts with the whole frozen diff.
+This seat cannot resume. A separately authorized fresh seat starts with
+the whole frozen diff.
 
 #### Worked example: a Claude Code host
 

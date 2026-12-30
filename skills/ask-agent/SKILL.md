@@ -76,13 +76,15 @@ The quota preflight accepts stable 1.6.x releases starting at 1.6.5. Each
 invocation checks the version and the required command, settings, agent and
 streaming flags. It reads usage only in the separately provisioned private
 `formal-quota-v1` home under the ask-agent state directory. Both Gemini quota
-windows must have capacity. No quota result selects a key for this reviewer.
+windows must have capacity. Partly used windows require a future reset.
+Only a full window may omit its reset. No quota result selects a key.
 
-This preflight stops before inference. Leave the seat EMPTY until the
-following conditions are accepted and enforced together.
+Leave the seat EMPTY unless these conditions hold together.
 
 1. The account owner signs in privately in the isolated home and confirms
-   the existing subscription for that account. Require fresh positive quota,
+   the existing subscription for that account. Use the same isolated Linux
+   home for login, quota and review, without the operator home or keyring.
+   Require a new positive quota reading before dispatch,
    an empty `modelProvider` and no key, proxy or alternate provider.
 2. In the same sitting the owner confirms AI credit overages are off in
    Settings → Usage → Model Credits. Force `useG1Credits: false` on every
@@ -95,9 +97,22 @@ following conditions are accepted and enforced together.
    agent and model, strict permissions and exactly `tools: ["finish"]`.
    Missing or additional tools fail closed.
 
+Only the authorized operator may grant one fresh review after these
+confirmations and explicit clearance for the frozen prompt. The private
+state directory accepts one owner-only regular file named
+`quota-review-once.json`. Its JSON fields are `binary` (resolved executable),
+`model`, `profile_sha256` (bytes from `reviewer_agent()`), `prompt_sha256`
+(exact prompt file), `expires` (integer Unix seconds within 15 minutes)
+and `policy` set to `owner-confirmed-subscription-only-no-credits`.
+The launcher consumes it before quota access. The pin and grant protect
+against drift and accidental reuse within a trusted local account.
+Neither authenticates a different person sharing that account. Never
+recreate a consumed grant, resume this seat or retry an uncertain call.
+
 Never sign in for another person, copy credentials or try another route.
-The legacy explicitly keyed 1.5.26 profile
-remains separate and cannot qualify a 1.6 reviewer. Ordinary headless calls
+Outside council, the legacy keyed 1.5.26 route requires explicit spending
+authorization. Resume only on its original model, route and profile.
+Ordinary headless calls
 require `--agy-operator` for normal project and global discovery.
 
 ## Instructions

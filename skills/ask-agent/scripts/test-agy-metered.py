@@ -1,16 +1,44 @@
 """Exercise the installed-style bash entry point with a deterministic native CLI."""
+import hashlib
 import json
 import os
 import runpy
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 
 
 ENTRY = Path(__file__).resolve().with_name("agent-query.sh")
 MODEL = "gemini-4-neon-high"
+SANDBOX = r'''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert "HOME" not in os.environ and "DBUS_SESSION_BUS_ADDRESS" not in os.environ
+assert "--clearenv" in args and "--unshare-pid" in args
+assert args.count("--bind") == 1
+home = Path(args[args.index("--bind")+1])
+assert home.name == "formal-quota-v1"
+env = {}
+for i, flag in enumerate(args):
+    if flag == "--setenv":
+        env[args[i+1]] = args[i+2].replace("/reviewer", str(home))
+        start = i+3
+    if flag == "--ro-bind":
+        assert args[i+2] == "/work" or args[i+2].startswith(("/etc/", "/lib", "/nix/store"))
+if args[args.index("--chdir")+1] == "/work":
+    i = args.index("/work")
+    assert args[i-2] == "--ro-bind"
+    os.chdir(args[i-1])
+else:
+    os.chdir(home)
+assert set(env) == {"HOME","PATH","LANG","SSL_CERT_FILE","XDG_CONFIG_HOME","XDG_STATE_HOME",
+                    "XDG_DATA_HOME","XDG_CACHE_HOME"}
+os.execve(sys.executable, [sys.executable, *args[start:]], env)
+'''
 FIXTURE = r'''#!/usr/bin/env python3
 import json, os, sys, uuid
 from pathlib import Path
@@ -41,8 +69,11 @@ if args == ["usage", "--json"]:
     buckets = [{"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0,
                 "reset_time": "2099-01-01T00:00:00Z"},
                {"id":"gemini-5h", "window":"5h", "remaining_fraction":1}]
-    if scenario in ("available", "disabled", "stale") or scenario.startswith("1."):
+    if scenario in ("available", "disabled", "stale", "no-reset", "extra-tool", "no-tools",
+                    "wrong-cwd", "wrong-agent", "wrong-mode") or scenario.startswith("1."):
         buckets[0]["remaining_fraction"] = 0.7
+    if scenario == "no-reset":
+        del buckets[0]["reset_time"]
     if scenario == "disabled":
         buckets[0]["disabled"] = True
     if scenario == "stale":
@@ -83,14 +114,19 @@ agent = args[args.index("--agent")+1]
 spec = json.loads(args[args.index("--settings")+1])
 require("private prompt" not in repr(args) and "fixture-key" not in repr(args))
 require("GOOGLE_GEMINI_BASE_URL" not in os.environ)
-require(spec["modelProvider"] == ("" if scenario == "available" else "gemini"))
-require(("GEMINI_API_KEY" in os.environ) == (scenario != "available"))
+quota = home.name == "formal-quota-v1"
+subscription = quota or scenario == "available"
+require(spec["modelProvider"] == ("" if subscription else "gemini"))
+require(("GEMINI_API_KEY" in os.environ) == (not subscription))
+if quota:
+    require(spec["useG1Credits"] is False and "--disable-slash-commands" in args)
+    require("mcp(*)" in spec["permissions"]["deny"] and not spec["allowNonWorkspaceAccess"])
 require(spec["toolPermission"] == "strict" and "command(*)" in spec["permissions"]["deny"])
 require(Path(".agents/agents", agent+".md").is_file())
 resume = "--conversation" in args
 sid = args[args.index("--conversation")+1] if resume else str(uuid.uuid4())
 if agent == "formal-diff-review":
-    require(home != operator and Path.cwd().parent == home)
+    require(home != operator and (quota or Path.cwd().parent == home))
     require(all(Path(os.environ["XDG_"+kind+"_HOME"]).parent == home
                 for kind in ("CONFIG", "DATA", "STATE", "CACHE")))
     require(not (home/".gemini/config/GEMINI.md").exists())
@@ -108,8 +144,14 @@ if agent == "formal-diff-review":
         print(Path.cwd(), file=f)
 else:
     require(home == operator and not Path("AGENTS.md").exists())
-emit({"event":"init","conversation_id":sid, "init":{"model":"other" if scenario=="model" else model,
-      "agent":agent,"permission_mode":"strict"}})
+init = {"model":"other" if scenario=="model" else model,
+        "agent":"other" if scenario=="wrong-agent" else agent,
+        "permission_mode":"auto" if scenario=="wrong-mode" else "strict"}
+if quota:
+    init["cwd"] = "/other" if scenario=="wrong-cwd" else "/work"
+    if scenario != "no-tools":
+        init["tools"] = ["finish","run_command"] if scenario=="extra-tool" else ["finish"]
+emit({"event":"init","conversation_id":sid, "init":init})
 msg = sys.stdin.readline()
 if not msg:
     sys.exit()
@@ -148,8 +190,10 @@ class Metered(unittest.TestCase):
                         XDG_STATE_HOME=str(self.home/"state"))
         self.sid = self.home/"sid"
         self.root = self.home/"state/ask-agent-agy"
-        # Install the real entry point beside a harness that substitutes only
-        # the immutable store root. Never consult an actual deployment.
+        # Substitute the store root and sandbox executable, never a live deployment.
+        sandbox = self.home/"sandbox"
+        sandbox.write_text(SANDBOX)
+        sandbox.chmod(0o700)
         self.entry = self.home/"agent-query.sh"
         self.entry.write_bytes(ENTRY.read_bytes())
         self.entry.chmod(0o700)
@@ -160,6 +204,7 @@ spec = importlib.util.spec_from_file_location("adapter", {str(ENTRY.with_name("a
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 adapter.NIX_STORE = Path.home()
+adapter.BWRAP = str(Path.home()/"sandbox")
 adapter.main()
 """)
         self.binary = self.home/"reviewer"
@@ -306,6 +351,26 @@ adapter.main()
         # parents=True only applies the requested mode to the leaf.
         for path in (self.root.parent, self.root, self.root/"formal-quota-v1"):
             path.mkdir(mode=0o700)
+        profile = self.root/"formal-quota-v1"
+        cli = profile/".gemini/antigravity-cli"
+        cli.mkdir(parents=True)
+        (profile/"config/antigravity").mkdir(parents=True)
+        self.state_file = cli/"antigravity-oauth-token"
+        for path in (self.state_file, profile/"config/antigravity/credential-user-scope"):
+            path.write_text("synthetic")
+            path.chmod(0o600)
+
+    def authorize(self, **updates):
+        api = runpy.run_path(str(ENTRY.with_name("agy-metered.py")))
+        grant = dict(policy="owner-confirmed-subscription-only-no-credits",
+                     binary=str(self.binary), model=MODEL, expires=int(time.time())+120,
+                     profile_sha256=hashlib.sha256(api["reviewer_agent"]()).hexdigest(),
+                     prompt_sha256=hashlib.sha256(b"private prompt").hexdigest())
+        grant.update(updates)
+        path = self.root/"quota-review-once.json"
+        path.write_text(json.dumps(grant))
+        path.chmod(0o600)
+        return path
 
     def test_formal_subscription_refuses_before_startup(self):
         self.sid.write_text("existing\n")
@@ -320,9 +385,9 @@ adapter.main()
                 if mode == "subscription":
                     self.assertFalse((self.home/"versions").exists())
                     self.assertFalse((self.root/"formal-review-v1").exists())
-        self.assertEqual(self.counts(), ["probe"])
+        self.assertEqual(self.counts(), [])
         self.assertEqual((self.home/"versions").read_text().splitlines(), ["version"])
-        self.assertTrue(all(r["route"] == "subscription" and r["usage"] is None
+        self.assertTrue(all(r["route"] in (None, "subscription") and r["usage"] is None
                             and len(r["profile_sha256"]) == 64
                             and r["status"] == "preflight" for r in self.receipts()))
 
@@ -363,13 +428,14 @@ adapter.main()
         self.pin.write_text(str(self.binary))
         (self.home/"agy").unlink()
         result = self.call("available", mode="quota", operator=False)
-        self.assertIn(b"pending effective policy verification", result.stderr)
-        self.assertEqual(self.counts(), ["probe"])
+        self.assertIn(b"without single-use clearance", result.stderr)
+        self.assertEqual(self.counts(), [])
 
     def test_formal_quota_never_selects_key_or_submits(self):
         self.create_quota_home()
-        scenarios = ("ok", "unknown", "expired", "disabled", "stale", "signed-out")
+        scenarios = ("ok", "unknown", "expired", "disabled", "stale", "signed-out", "no-reset")
         for scenario in scenarios:
+            self.authorize()
             result = self.call(scenario, mode="quota", operator=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
@@ -387,13 +453,15 @@ adapter.main()
         self.assertEqual(self.counts(), [])
         for patch in ("1.6.5", "1.6.6", "1.6.12"):
             result = self.call(patch, "--agy-reviewer", mode="quota")
-            self.assertIn(b"pending effective policy verification", result.stderr)
+            self.assertIn(b"without single-use clearance", result.stderr)
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(any(r.get("cli_version") == patch for r in self.receipts()))
-        self.assertEqual(self.counts(), ["probe"] * 3)
+        self.assertEqual(self.counts(), [])
 
     def test_formal_quota_never_falls_back_to_operator_home(self):
+        self.root.mkdir(mode=0o700, parents=True)
         for case in ("missing", "symlink", "public", "operator-config"):
+            self.authorize()
             profile = self.root/"formal-quota-v1"
             if case == "symlink":
                 profile.symlink_to(self.home, target_is_directory=True)
@@ -407,6 +475,68 @@ adapter.main()
             result = self.call("available", "--agy-reviewer", mode="quota")
             self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.counts(), [])
+
+    def test_quota_review_claim_is_bound_before_access(self):
+        self.create_quota_home()
+        for change in (dict(expires=0), dict(expires=int(time.time())+3600),
+                       dict(model="other"), dict(binary="other"), dict(policy="credits"),
+                       dict(prompt_sha256="changed"), dict(profile_sha256="changed")):
+            path = self.authorize(**change)
+            result = self.call("available", mode="quota", operator=False)
+            self.assertIn(b"mismatched reviewer clearance", result.stderr)
+            self.assertFalse(path.exists())
+        self.authorize().chmod(0o644)
+        self.assertNotEqual(self.call("available", mode="quota", operator=False).returncode, 0)
+        self.assertEqual(self.counts(), [])
+
+    def test_isolated_signin_state_is_private_and_not_linked(self):
+        self.create_quota_home()
+        other = self.state_file.with_name("antigravity-oauth-token-unified-session")
+        for case in ("public", "hardlink", "symlink", "missing"):
+            if case == "public":
+                self.state_file.chmod(0o644)
+            elif case == "hardlink":
+                self.state_file.chmod(0o600)
+                other.hardlink_to(self.state_file)
+            elif case == "symlink":
+                other.unlink()
+                other.symlink_to(self.state_file)
+            else:
+                other.unlink()
+                self.state_file.unlink()
+            self.authorize()
+            result = self.call("available", mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.counts(), [])
+
+    def test_native_policy_refuses_before_user_input(self):
+        self.create_quota_home()
+        for case in ("extra-tool", "no-tools", "wrong-cwd", "wrong-agent", "wrong-mode"):
+            self.authorize()
+            result = self.call(case, mode="quota", operator=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.counts()[-2:], ["probe", "init"])
+            self.assertNotIn("dispatch", self.counts())
+            self.assertIn(b"unexpected" if case != "wrong-mode" else b"native seat mismatch", result.stderr)
+            (self.state_file.parent/"brain/canary").unlink()
+            (self.state_file.parent/"brain").rmdir()
+
+    def test_quota_clearance_allows_only_one_fresh_dispatch(self):
+        self.create_quota_home()
+        grant = self.authorize()
+        result = self.call("available", mode="quota", operator=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, b"answer\n")
+        self.assertFalse(grant.exists())
+        receipt, = self.receipts()
+        self.assertEqual(receipt["route"], "subscription")
+        self.assertEqual(receipt["usage"]["total_tokens"], 10)
+        self.assertEqual(receipt["profile"], "formal-quota-v1")
+        self.assertNotEqual(self.call("available", mode="quota", operator=False).returncode, 0)
+        sid = self.sid.read_text().strip()
+        self.authorize()
+        self.assertNotEqual(self.call("available", "-r", sid, mode="quota", operator=False).returncode, 0)
+        self.assertEqual(self.counts(), ["probe", "init", "dispatch"])
 
     def test_gemini_cli_is_not_a_dispatch_target(self):
         result = subprocess.run([str(ENTRY), "gemini", "private prompt"], env=self.env,
