@@ -358,6 +358,58 @@ def bordered(text=None, *, history='', width=80, cursor=2):
 
 
 class BorderedComposerTests(unittest.TestCase):
+    def test_busy_expansion_with_cursor_outside_input(self):
+        # Synthetic text, measured row widths including the two-cell prefix.
+        # The saved box was intact. Model an intermediate cursor on its rule.
+        for size, widths in ((807, (186, 188, 184, 184, 71)),
+                             (835, (188, 186, 183, 184, 101))):
+            rows = [chr(97 + i) * (width - 2) for i, width in enumerate(widths)]
+            payload = ' '.join(rows)
+            if size == 835:
+                payload = payload.replace(' ', '', 1)
+            self.assertEqual(len(payload), size)
+            for case in ('submitted', 'queued', 'confirm', 'changed', 'stuck', 'mixed', 'modal'):
+                with self.subTest(size=size, case=case):
+                    t = Terminal(payload=payload)
+                    samples = 0
+
+                    def capture():
+                        nonlocal samples
+                        text = '\n  '.join(rows)
+                        history = ''
+                        if t.enters:
+                            prefix = ('• Messages to be submitted after next tool call\n  ↳ '
+                                      if case == 'queued' else '› ')
+                            history = prefix + text + '\n\n• Received\n\n'
+                        work = '• Working (1m · esc to interrupt)\n\n'
+                        y = 95
+                        if t.draft:
+                            samples += 1
+                            if case == 'stuck' or samples == 1 or (case in ('confirm', 'changed') and samples == 6):
+                                y = 96
+                            if case == 'mixed' or (case == 'changed' and samples > 6):
+                                text += ' edited'
+                            if case == 'modal':
+                                work = 'Would you like to proceed?\n\n'
+                        box = bordered(text if t.draft else None, width=190)
+                        raw = history + work + box.raw.replace('\x1b[1m›', '\x1b[1m\x1b[39m›')
+                        if t.draft:
+                            raw = raw.replace('← for agents · ? for shortcuts', 'tab to queue message')
+                        raw = '\n' * (99 - raw.count('\n')) + raw
+                        return m.Frame(raw, widths[-1] if t.draft else 2, y, raw, 190, 99, 'codex')
+
+                    t.frame = capture
+                    if case in ('submitted', 'queued', 'confirm'):
+                        self.assertEqual(deliver(t)['receipt'], 'queued' if case == 'queued' else 'submitted')
+                        self.assertEqual(t.actions, ['paste', 'Enter'])
+                        if case == 'confirm':
+                            self.assertGreaterEqual(samples, 8)
+                    else:
+                        reason = {'stuck': 'paste-not-observed', 'changed': 'input-changed-before-enter'}
+                        with self.assertRaisesRegex(m.DeliveryError, reason.get(case, 'unsupported-layout')):
+                            deliver(t)
+                        self.assertEqual(t.actions, ['paste'])
+
     def test_busy_collapsed_paste_during_cursor_redraw(self):
         for receipt in ('submitted', 'queued', 'moving', 'resize', 'mode',
                         'confirm', 'changed', 'unstable'):

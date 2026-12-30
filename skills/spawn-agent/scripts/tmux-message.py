@@ -89,7 +89,7 @@ class Frame:
     width: int = 0
     height: int = 0
     command: str = ""
-    cursor_moved: bool = False
+    discarded: bool = False
 
 
 @dataclass
@@ -548,6 +548,23 @@ def codex_bordered_box(frame, idx):
     return lower
 
 
+def busy_expanded_redraw(frame, payload):
+    """Recognize a reason to wait, never evidence for an Enter."""
+    if frame.command != "codex":
+        return False
+    rows = styles.strip_ansi(frame.raw).splitlines()
+    if not rows or rows[-1].strip() != "tab to queue message":
+        return False
+    start = next((i for i in reversed(range(len(rows))) if rows[i].startswith("› ")), None)
+    if start is None:
+        return False
+    end = codex_bordered_box(frame, start)
+    if end is None or end != len(rows) - 3 or end <= start + 1:
+        return False
+    visible = "".join(row[2:] for row in rows[start:end])
+    return normalized(visible) == normalized(payload)
+
+
 def composer(frame, expected_codex_text=None, expected_codex_footer=None):
     if frame.command == "agy":
         return agy_composer(frame)
@@ -848,7 +865,7 @@ class Tmux:
         values = before.split(":", 5)
         if (before != after and len(values) == 6 and values[4] == "0"
                 and values[2:] == after.split(":", 5)[2:]):
-            return Frame("", -1, -1, cursor_moved=True)
+            return Frame("", -1, -1, discarded=True)
         if before != after or len(values) != 6 or values[4] != "0":
             return Frame("", -1, -1)
         raw = "\n".join(history.splitlines()[-int(values[3]):]) + "\n"
@@ -1432,7 +1449,14 @@ class Sender:
         # The paste itself can move the cursor during capture. That discarded
         # sample supplies no evidence. Keep polling within the deadline.
         # Never relax the final check before Enter.
-        if self.codex_box_width is not None and not (polling and frame.cursor_moved):
+        if self.codex_box_width is not None and not (polling and frame.discarded):
+            # During expansion both cursor reads can agree outside the box.
+            # Discard only our intact wrapped draft, under the existing deadline.
+            if (polling and self.pasted and not self.enters and not self.typed
+                    and not self.payload.lstrip().startswith(("/", "!"))
+                    and frame.width == self.codex_box_width and inp.kind == "unknown"
+                    and busy_expanded_redraw(frame, self.payload)):
+                return Frame("", -1, -1, discarded=True), inp
             if not inp.bordered or frame.width != self.codex_box_width:
                 raise DeliveryError("unsupported-layout", 3 if self.pasted else 2)
         if self.agy:
@@ -1745,7 +1769,7 @@ class Sender:
                 if self.message.observe() == "received":
                     return {"status": "delivered", "receipt": "submitted", "enters": self.enters,
                             "evidence": "receiver-transcript"}
-            if self.codex_box_width is not None and frame.cursor_moved:
+            if self.codex_box_width is not None and frame.discarded:
                 if owned is None and now - start >= self.o.render_wait:
                     raise DeliveryError("paste-not-observed", 3)
                 evidence_since = now
@@ -1817,7 +1841,7 @@ class Sender:
                     ordinary = not (literal or self.agy or self.typed or self.enters
                                     or self.payload.lstrip().startswith(("/", "!")))
                     confirm, live = self.sample(polling=ordinary)
-                    if ordinary and confirm.cursor_moved:
+                    if ordinary and confirm.discarded:
                         # A discarded capture cannot authorize Enter. Start a
                         # new poll and confirmation for the same draft only.
                         reconfirm = True

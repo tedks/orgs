@@ -233,7 +233,10 @@ Use the identified repeat path above only with the original task and its ID.
 The scoped parser suite runs with
 `nix develop --command bazel test //skills/spawn-agent:tmux_message_test`.
 
-For `needs_review=true`, read the pane and inspect the reported stage. If a new
+For `needs_review=true`, read the pane and inspect the reported stage.
+Identify the draft by its content and the matching attempt. The recorded
+sender pane comes from `TMUX_PANE` and may be inherited from another shell.
+Never use it as proof of who owns the paste. If a new
 receipt is visible, record acceptance and resolve the attempt when it has an ID. If this attempt's paste is still in the
 input, the operator permits deliberate Enter-only recovery based on sufficient evidence
 including its collapsed paste marker. Preserve unrelated/mixed drafts and
