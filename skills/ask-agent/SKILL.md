@@ -87,7 +87,7 @@ Leave the seat EMPTY unless these conditions hold together.
    the private home. Each review starts in a fresh temporary home with
    only the validated sign-in files mounted read-only. Compatibility
    checks run in a separate empty sandbox. Require positive quota
-   sampled less than 30 seconds before prompt submission,
+   sampled less than two minutes before prompt submission,
    an empty `modelProvider` and no key, proxy or alternate provider.
 2. In the same sitting the owner confirms AI credit overages are off in
    Settings → Usage → Model Credits. Force `useG1Credits: false` on every

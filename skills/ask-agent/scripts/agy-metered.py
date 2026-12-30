@@ -25,7 +25,8 @@ DENY = ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "mcp(*)"]
 REVIEW_PROFILE = "formal-review-v1"
 NIX_STORE = Path("/nix/store")
 BWRAP = "/usr/bin/bwrap"
-MAX_QUOTA_AGE = 30
+# Allow cold startup beyond the 30s init wait while the home is locked and credits are off.
+MAX_QUOTA_AGE = 120
 SIGNIN_FILES = {"antigravity-oauth-token", "antigravity-oauth-token-unified-session"}
 REVIEW_HEAD = b"ref: refs/heads/review\n"
 

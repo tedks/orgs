@@ -226,9 +226,9 @@ spec.loader.exec_module(adapter)
 adapter.NIX_STORE = Path.home()
 adapter.BWRAP = str(Path.home()/"sandbox")
 scenario = (Path.home()/"scenario").read_text()
-if scenario == "aged":
+if scenario in ("aged", "utf8"):
     from types import SimpleNamespace
-    times = iter([10, 40])
+    times = iter([10, 130 if scenario == "aged" else 55])
     adapter.time = SimpleNamespace(clock_gettime=lambda clock: next(times), CLOCK_BOOTTIME=7)
 if scenario == "grant-expired":
     claim = adapter.claim_quota_review
