@@ -101,10 +101,11 @@ class Input:
     harness: str = ""
     agy_model: str = ""
     agy_hint: str = ""
+    bordered: bool = False
 
     def fingerprint(self):
         # Relative cursor: output scrolling above the input is not human typing.
-        return self.kind, self.text, self.cursor, self.harness
+        return self.kind, self.text, self.cursor, self.harness, self.bordered
 
 
 DIAGNOSTIC_SCHEMA = "tmux-message-structure-v1"
@@ -563,6 +564,7 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
     candidates = [(i, PROMPT.match(line)) for i, line in enumerate(lines) if i <= frame.y and PROMPT.match(line)]
     for idx, match in reversed(candidates):
         glyph, first = match.groups()
+        bordered = None
         if glyph == "❯":
             shape = styles.claude_composer_frame(frame.raw, frame.y)
             if shape is None or shape[0] != idx:
@@ -617,7 +619,7 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
         cursor = (frame.x, frame.y - idx)
         kind = "empty" if not text.strip() else "text"
         if text and frame.y == idx and frame.x <= len(match.group(0)) - len(first):
-            if (harness == "codex" and first == CODEX_PLACEHOLDER
+            if (harness == "codex" and (bordered is None or first == CODEX_PLACEHOLDER)
                     and styles.dim_span(raw[idx], first)):
                 kind = "empty"
                 text = ""
@@ -629,7 +631,7 @@ def composer(frame, expected_codex_text=None, expected_codex_footer=None):
                 # probe in ready() must verify that the text disappears
                 # before any paste is authorized.
                 kind = "suggestion"
-        return Input(kind, text, idx, end, cursor, harness)
+        return Input(kind, text, idx, end, cursor, harness, bordered=bordered is not None)
     return Input("unknown")
 
 
@@ -638,7 +640,7 @@ def compact_prompt_row(frame, inp):
     # require exactly one empty separator between that row and its footer,
     # or the bordered layout's lower rule directly under the single row.
     rows = styles.strip_ansi(frame.raw).splitlines()
-    if inp.harness == "codex" and codex_bordered_box(frame, inp.start) == inp.end:
+    if inp.bordered:
         return rows[inp.start] if inp.end == inp.start + 1 else None
     if inp.end != inp.start + 2:
         return None
@@ -652,7 +654,7 @@ def compact_input_is_empty(frame, inp):
     if row is None:
         return False
     shown = PROMPT.match(row).group(2)
-    if codex_bordered_box(frame, inp.start) is not None:
+    if inp.bordered:
         # The bordered box is accepted only with its measured dim default
         # placeholder, already verified dim by composer(), or nothing.
         return shown in {"", CODEX_PLACEHOLDER}
@@ -698,8 +700,7 @@ def records(frame, inp, archived_codex_status=None):
     # transcript. Codex separates a real submitted row from it with at least
     # one blank row; its slash-command popup sits directly on the rule.
     live_top = None
-    if (inp.harness == "codex" and inp.kind not in {"unknown", "modal"}
-            and codex_bordered_box(frame, inp.start) == inp.end):
+    if inp.bordered:
         live_top = prefix_len + inp.start - 1
     queued = False
     for index, line in enumerate(lines):
@@ -1155,8 +1156,7 @@ class Sender:
         # A matching label in a replacement menu is not our paste. Once we
         # have established a box, never downgrade to unboxed input evidence.
         if self.codex_box_width is not None:
-            if (inp.harness != "codex" or frame.width != self.codex_box_width
-                    or codex_bordered_box(frame, inp.start) != inp.end):
+            if not inp.bordered or frame.width != self.codex_box_width:
                 raise DeliveryError("unsupported-layout", 3 if self.pasted else 2)
         if self.agy:
             if self.agy_geometry and frame.width and (frame.width, frame.height) != self.agy_geometry:
@@ -1372,7 +1372,7 @@ class Sender:
                 self.blocking_attempt = blocked[0].name
                 raise DeliveryError("unresolved-paste")
         initial, inp = self.ready()
-        if inp.harness == "codex" and codex_bordered_box(initial, inp.start) == inp.end:
+        if inp.bordered:
             self.codex_box_width = initial.width
         if inp.harness == "agy":
             self.agy = True
