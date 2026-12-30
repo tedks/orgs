@@ -276,9 +276,9 @@ bindings must state their limits and cannot promise atomic typing exclusion.
 Verify the exact message in the receiver's transcript, submitted history or
 an explicit queue. A receipt proves delivery only. Never replay an uncertain
 send by hand. Retry an identified message only through
-`tmux-message send TARGET --retry-id ID` with the original identifier,
-target and bytes. If anyone, including the helper, may have pressed Enter,
-only check for confirmation.
+`tmux-message send TARGET --retry-id ID --prompt-file "$brief"` with the
+original target, identifier and exact message bytes in `$brief`. If anyone,
+including the helper, may have pressed Enter, only check for confirmation.
 Otherwise one Enter may submit a verified unsent paste from
 this attempt with no unrelated input or modal. As recipient, if you have
 already handled a message's identifier, or are still working on it,
@@ -547,9 +547,9 @@ The distilled form, packed verbatim into every role prompt:
 > Verify the exact message in the receiver's transcript, submitted history or
 > an explicit queue. A receipt proves delivery only. Never replay an uncertain
 > send by hand. Retry an identified message only through
-> `tmux-message send TARGET --retry-id ID` with the original identifier,
-> target and bytes. If anyone, including the helper, may have pressed Enter,
-> only check for confirmation.
+> `tmux-message send TARGET --retry-id ID --prompt-file "$brief"` with the
+> original target, identifier and exact message bytes in `$brief`. If anyone,
+> including the helper, may have pressed Enter, only check for confirmation.
 > Otherwise one Enter may submit a verified unsent paste from
 > this attempt with no unrelated input or modal. As recipient, if you have
 > already handled a message's identifier, or are still working on it,
