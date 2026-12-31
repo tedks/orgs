@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:private"])
 
 _PROGRAMS = [
     "calibrate.py",
+    "claude_panel.py",
     "quota_contract.py",
     "quota_service.py",
     "token_usage.py",

@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import calibrate
+import claude_panel as panel
 import quota_contract as contract
 import quota_service as qs
 import token_usage as tu
@@ -45,7 +46,8 @@ HI = "2032-06-15T00:35:00Z"
 
 
 def setUpModule():
-    os.environ["TZ"] = "America/New_York"
+    # Use the post-2007 New York clock rules even without a system zone database.
+    os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
     time.tzset()
 
 
@@ -95,6 +97,234 @@ def posture_meters(observed="2026-11-28T07:00:00Z"):
 
 def observation(observed_at, meters, source="linux-scrape.claude"):
     return {"schema": "quota-observation/1", "source": source, "observed_at": observed_at, "meters": meters}
+
+
+class ClaudePanel(unittest.TestCase):
+    SCREEN = """Settings  Status   Config   Usage   Stats
+    2x usage and a free reset
+    Current week (all models) · Up to 2x
+    ██            ┃      43% used
+    Resets Dec 31, 11am (America/New_York) · day 6 of 7
+    Current week (Fable)
+                  ┃       0% used
+    Resets Jan 1, 12:30am (America/New_York)
+    PRIVATE-SENTINEL 85% used
+    esc to close"""
+    NOW = at("2037-12-30T15:00:00Z")
+    NEW_YEAR_SCREEN = """Settings Status Config Usage Stats
+    Current week (all models) · 2x
+    ████       ┃   32% used
+    Resets Jan 2, 2038, 11am (America/New_York) · day 2 of 7
+    Current week (Fable)
+    ██████     ┃   64% used
+    Resets Jan 2, 2038, 11am (America/New_York)"""
+
+    def setUp(self):
+        self.env = Env()
+        self.addCleanup(self.env.close)
+        self.stamp = [1, 2, 3]
+        stamp = mock.patch.object(panel, "login_stamp", return_value=self.stamp)
+        self.login = stamp.start()
+        self.addCleanup(stamp.stop)
+
+    def test_distinct_windows_and_strict_parse(self):
+        rows = panel.parse_panel(self.SCREEN, self.NOW)
+        self.assertEqual(rows[panel.WEEK], [43, at("2037-12-31T16:00:00Z").timestamp()])
+        self.assertEqual(rows[panel.FABLE], [0, at("2038-01-01T05:30:00Z").timestamp()])
+        for bad in ("", self.SCREEN * 2, self.SCREEN.replace("(Fable)", "(Other)"),
+                    self.SCREEN.replace("0% used", "101% used"),
+                    self.SCREEN.replace("0% used", "0% left"),
+                    self.SCREEN.replace("Jan 1,", "Jan 8,"),
+                    self.SCREEN.replace("Jan 1,", "Dec 29,"),
+                    self.SCREEN.replace("America/New_York", "EST"),
+                    self.SCREEN.replace("Usage", "Other")):
+            with self.assertRaises(ValueError):
+                panel.parse_panel(bad, self.NOW)
+        for text, start in [("Mar 8, 2:30am", "2037-03-07"), ("Nov 1, 1:30am", "2037-10-31")]:
+            with self.assertRaises(ValueError):
+                panel.reset_time(f"Resets {text} (America/New_York)", at(start+"T10:00:00Z"))
+
+    def test_new_year_panel(self):
+        reset = at("2038-01-02T16:00:00Z").timestamp()
+        rows = panel.parse_panel(self.NEW_YEAR_SCREEN, at("2037-12-28T15:00:00Z"))
+        self.assertEqual(rows, {panel.WEEK: [32, reset], panel.FABLE: [64, reset]})
+
+    def test_weekly_titles(self):
+        expected = panel.parse_panel(self.SCREEN, self.NOW)
+        for screen in (self.SCREEN.replace(" · Up to 2x", ""),
+                       self.SCREEN.replace("Up to 2x", "2x"),
+                       self.SCREEN.replace("(Fable)", "(Fable) · Up to 2x")):
+            self.assertEqual(panel.parse_panel(screen, self.NOW), expected)
+
+        screen = self.NEW_YEAR_SCREEN
+        for bad in (screen.replace(" · 2x", " · 3x"),
+                    screen.replace(" · 2x", " · 2x extra"),
+                    screen.replace("(Fable)", "(Fable) · 2x"),
+                    screen + "\nCurrent week (all models)",
+                    screen.split("Current week (Fable)")[0]):
+            with self.assertRaises(ValueError):
+                panel.parse_panel(bad, self.NOW)
+
+    def test_reset_year_rollover_and_window(self):
+        reset = at("2038-01-02T16:00:00Z").timestamp()
+        for date in ("Jan 2", "Jan 2, 2038"):
+            line = f"Resets {date}, 11am (America/New_York)"
+            self.assertEqual(panel.reset_time(line, self.NOW), reset)
+        for year in ("202", "02038", "2037", "2039"):
+            with self.assertRaises(ValueError):
+                panel.reset_time(f"Resets Jan 2, {year}, 11am (America/New_York)", self.NOW)
+
+        limit = "Resets Jan 6, 2038, 3:00pm (UTC)"
+        self.assertEqual(panel.reset_time(limit, self.NOW), (self.NOW + timedelta(days=7)).timestamp())
+        for line in ("Resets Dec 30, 2037, 3pm (UTC)", limit.replace("3:00", "3:01")):
+            with self.assertRaises(ValueError):
+                panel.reset_time(line, self.NOW)
+
+    def test_reset_uses_panel_zone_at_new_year(self):
+        for start, date, year, clock, zone, expected in [
+                ("06:00", "Jan 1", 2038, "12pm", "UTC", "12:00"),
+                ("06:00", "Jan 1", 2038, "12pm", "America/New_York", "17:00"),
+                # It is still Dec 31 in New York, even though UTC is already in 2038.
+                ("02:00", "Dec 31", 2037, "11pm", "America/New_York", "04:00"),
+                ("02:00", "Jan 1", 2038, "12am", "America/New_York", "05:00")]:
+            now = at(f"2038-01-01T{start}:00Z")
+            reset = at(f"2038-01-01T{expected}:00Z")
+            for label in (date, f"{date}, {year}"):
+                line = f"Resets {label}, {clock} ({zone})"
+                with self.subTest(line=line):
+                    self.assertEqual(panel.reset_time(line, now), reset.timestamp())
+
+    def test_english_reset_without_locale_parsing(self):
+        # Exercise English month and meridiem parsing even on C-only workers.
+        with mock.patch.object(panel, "datetime", wraps=datetime) as dates:
+            dates.strptime.side_effect = AssertionError("strptime depends on LC_TIME")
+            for clock, expected in (("12am", "00:00"), ("09:05am", "09:05"),
+                                    ("12pm", "12:00"), ("9:05pm", "21:05")):
+                line = f"Resets Jan 02, 2038, {clock} (UTC)"
+                self.assertEqual(panel.reset_time(line, self.NOW), at(f"2038-01-02T{expected}:00Z").timestamp())
+
+    def test_invalid_calendar_date_and_clock(self):
+        now = at("2038-02-27T00:00:00Z")
+        for text in ("Feb 30, 11am", "Feb 28, 0am", "Feb 28, 13pm", "Feb 28, 1:60pm",
+                     "Feb 28, 1:5pm", "Foo 28, 11am"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                panel.reset_time(f"Resets {text} (UTC)", now)
+
+    def test_strict_explicit_reset(self):
+        for line in ("Resets Jan 2, 2038, 11am (America/New_York) · day 8 of 7",
+                     "Resets Jan 2, 2038, 11am (America/New_York) · day 0 of 7",
+                     "Resets Jan 2, 2038, 11am (America/New_York) extra",
+                     "Resets Jan 2, 2038, 11am (America/Chicago)",
+                     "Resets jan 2, 2038, 11am (America/New_York)"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                panel.reset_time(line, self.NOW)
+
+    def test_reset_rejects_dst_gap_and_fold(self):
+        for text, start in [("Mar 8, 2037, 2:30am", "2037-03-07T10:00:00Z"),
+                            ("Nov 1, 2037, 1:30am", "2037-10-31T10:00:00Z"),
+                            # Only the second occurrence is still in the future.
+                            ("Nov 1, 2037, 1:30am", "2037-11-01T06:00:00Z"),
+                            ("Nov 1, 1:30am", "2037-11-01T06:00:00Z")]:
+            with self.subTest(text=text, start=start), self.assertRaises(ValueError):
+                panel.reset_time(f"Resets {text} (America/New_York)", at(start))
+
+    def sample(self):
+        with mock.patch.object(panel, "capture", return_value=self.SCREEN) as capture, \
+                mock.patch.object(panel, "datetime", wraps=datetime) as clock:
+            clock.now.side_effect = [self.NOW - timedelta(seconds=1), self.NOW, self.NOW]
+            self.assertTrue(panel.refresh(self.env.cfg))
+            self.assertFalse(panel.refresh(self.env.cfg))
+            capture.assert_called_once()
+        path = tu.Store(self.env.cfg).state_path
+        saved = tu.load_state(path)
+        self.assertNotIn("PRIVATE-SENTINEL", json.dumps(saved))
+        self.assertIsNone(saved["last_scan"])
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        return saved
+
+    def test_panel_to_both_readers_without_changing_scan_or_auth(self):
+        saved = self.sample()
+        with mock.patch.object(panel, "capture", side_effect=AssertionError):
+            meters = self.env.json("--now", tu.iso(self.NOW), "meters", "--no-scan")
+            self.assertEqual(meters[panel.WEEK]["used_percent"], 43)
+            self.assertEqual(meters[panel.FABLE]["used_percent"], 0)
+            self.assertEqual(meters[panel.FABLE]["source"], "claude usage panel")
+            self.assertIsNone(meters[panel.FABLE]["account_epoch"])
+            doc = build(self.env.cfg, self.NOW, scanned=False)
+            self.assertEqual({m["id"]: m["used_percent"] for m in doc["meters"]},
+                             {panel.FABLE: 0, panel.WEEK: 43})
+            self.assertEqual({m["source"] for m in doc["meters"]}, {panel.SOURCE})
+            self.assertEqual(tu.load_state(tu.Store(self.env.cfg).state_path), saved)
+        self.login.return_value = [1, 2, 4]
+        self.assertEqual(build(self.env.cfg, self.NOW)["meters"], [])
+
+    def test_account_clock_and_window_changes(self):
+        saved = self.sample()
+        cfg = tu.merge(self.env.cfg, {"quota": {"account_scopes": {"anthropic": "second"}}})
+        self.assertEqual(tu.display_meters(saved, cfg, self.NOW), {})
+        for age in (-1, 1200):
+            self.assertEqual(tu.display_meters(saved, self.env.cfg, self.NOW+timedelta(seconds=age)), {})
+        later = self.NOW + timedelta(seconds=3)
+        old = dict(observed=tu.iso(later), used_percent=17, window_minutes=10080,
+                   source="claude statusline rate_limits", resets_at=at("2037-12-31T16:00:00Z").timestamp())
+        for change in ({"used_percent": 100}, {"resets_at": old["resets_at"]+60},
+                       {"source": "linux-scrape.claude"}, {}):
+            state = dict(saved, meters={panel.WEEK: dict(old, **change)})
+            meters = tu.display_meters(state, self.env.cfg, later)
+            self.assertEqual(panel.FABLE in meters, not change)
+            self.assertEqual(meters[panel.WEEK]["used_percent"], change.get("used_percent", 17)
+                             if change else 43)
+        # A redraw from the prior window cannot supersede a live panel,
+        # even at 100%. Seconds within the displayed minute are immaterial.
+        for change in ({"used_percent": 100, "resets_at": self.NOW.timestamp()},
+                       {"resets_at": old["resets_at"] + 59}):
+            state = dict(saved, meters={panel.WEEK: dict(old, **change)})
+            meters = tu.display_meters(state, self.env.cfg, later)
+            self.assertEqual(meters[panel.WEEK]["used_percent"], 43)
+            self.assertIn(panel.FABLE, meters)
+        saved["meter_bindings"]["anthropic"]["epoch"] = "new"
+        self.assertEqual(tu.display_meters(saved, self.env.cfg, self.NOW), {})
+
+    def test_future_attempt_cannot_wedge_refresh(self):
+        write_state(self.env, {}, last_scan=None, claude_panel={"attempt": "2099-12-30T12:00:00Z"})
+        self.sample()
+
+    def test_failure_is_redacted_and_rate_limited(self):
+        with mock.patch.object(panel, "capture", side_effect=ValueError("PRIVATE-SENTINEL")) as capture:
+            rc, out, err = run_cli(self.env, "refresh-claude")
+            self.assertEqual((rc, out, err), (1, "", "Claude usage panel unavailable\n"))
+            self.assertEqual(run_cli(self.env, "refresh-claude")[0], 75)
+            capture.assert_called_once()
+        self.assertEqual(self.env.json("meters", "--no-scan"), {})
+
+    def test_private_socket_and_menu_gate(self):
+        start = "Safe mode: all customizations are off\nFable 5.2\n❯ "
+        menu = "  ❯ /usage   Show session cost, plan usage, and activity stats\n❯ /usage"
+        for native in (True, False):
+            calls = []
+            frames = iter([start, menu if native else "  ❯ /usage   Custom skill\n❯ /usage",
+                           self.SCREEN] + [""]*30)
+
+            def invoke(argv, **kwargs):
+                calls.append(argv)
+                if argv[0] == "claude":
+                    return json.dumps(dict(loggedIn=True, authMethod="claude.ai",
+                                           apiProvider="firstParty", subscriptionType="max"))
+                self.assertNotIn("TMUX", kwargs["env"])
+                self.assertEqual(argv[1:3], calls[1][1:3])
+                self.assertEqual(argv[1], "-S")
+                return next(frames) if "capture-pane" in argv else ""
+
+            with mock.patch.object(subprocess, "check_output", side_effect=invoke), \
+                    mock.patch.object(time, "sleep"):
+                if native:
+                    self.assertEqual(panel.capture(), self.SCREEN)
+                else:
+                    with self.assertRaises(ValueError):
+                        panel.capture()
+            self.assertIn("--safe-mode", calls[1])
+            self.assertEqual(sum("Enter" in args for args in calls), int(native))
+            self.assertEqual(calls[-1][-1], "kill-server")
 
 
 class Contract(unittest.TestCase):
@@ -300,6 +530,71 @@ class Meters(unittest.TestCase):
         self.assertIsNotNone(doc["posture"])
         self.assertEqual(doc["posture"], tu.quota_posture(meters, self.env.cfg, now))
 
+    def test_codex_weekly_reading_expires_then_a_fresh_one_is_live(self):
+        source = "codex token_count.rate_limits.primary"
+        reset = int(at("2032-06-14T07:00:00Z").timestamp())
+        next_reset = int((at("2032-06-14T08:05:00Z") + timedelta(days=7)).timestamp())
+        for used in (99.0, 100.0):
+            with self.subTest(used=used):
+                meters = posture_meters(observed="2032-06-14T06:00:00Z")
+                meters["anthropic.seven_day"]["resets_at"] = "2032-06-18T10:00:00Z"
+                meters["anthropic.five_hour"]["resets_at"] = "2032-06-14T10:00:00Z"
+                meters["openai"].update(used_percent=used, resets_at=reset)
+                store = write_state(self.env, meters)
+
+                # Before the reset the limit counts, and only 100% is a hard gate.
+                doc = build(self.env.cfg, at("2032-06-14T06:30:00Z"), 60)
+                self.assertEqual(self.meter(doc, "openai")["used_percent"], used)
+                self.assertEqual(doc["posture"]["gated"], {"openai": used == 100, "anthropic": False})
+
+                # After it the usage is unknown. The times and source remain.
+                now = at("2032-06-14T08:00:00Z")
+                doc = build(self.env.cfg, now, 60)
+                self.assertEqual(self.meter(doc, "openai"), {
+                    "id": "openai", "provider": "openai", "label": "Codex wk", "window_minutes": 10080,
+                    "used_percent": None, "observed_at": "2032-06-14T06:00:00.000Z", "age_seconds": 7200,
+                    "resets_at": "2032-06-14T07:00:00.000Z", "expired": True, "seconds_to_reset": None,
+                    "allowance_pct_per_hour": None, "burn_pct_per_hour": None, "exhausts_before_reset": None,
+                    "source": source})
+                posture = doc["posture"]
+                self.assertEqual(posture, tu.quota_posture(meters, self.env.cfg, now))
+                self.assertEqual(posture["gated"], {"openai": False, "anthropic": False})
+                self.assertIsNone(posture["used_percent"]["openai"])
+                self.assertIsNone(posture["scores"]["openai"])
+                self.assertEqual(posture["staleness"]["expired"], {"openai": 7200})
+                # Characterized: the stale fallback takes the sooner reset, which
+                # is the one already past, so it still names OpenAI.
+                self.assertEqual(posture["provider"], "openai")
+                self.assertIn("meter expired without observation (openai 2h old)", posture["reason"])
+
+                # Characterized: only the snapshot hides expired usage. The CLI
+                # prints the saved reading, with its unknown account as nulls.
+                rc, out, _ = run_cli(self.env, "--now", "2032-06-14T08:00:00Z", "meters", "--no-scan", "--json")
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(out)["openai"], {
+                    "used_percent": used, "window_minutes": 10080, "observed": "2032-06-14T06:00:00Z",
+                    "resets_at": reset, "source": source, "account_scope": None, "account_epoch": None})
+
+                # A low reading from the new window replaces it and counts again.
+                state = tu.load_state(store.state_path)
+                tu.note_meter(state, "openai", at("2032-06-14T08:05:00Z"), {
+                    "used_percent": 2, "window_minutes": 10080, "resets_at": next_reset}, source)
+                tu.atomic_write(store.state_path, state)
+                doc = build(self.env.cfg, at("2032-06-14T08:10:00Z"), 60)
+                live = self.meter(doc, "openai")
+                self.assertEqual((live["used_percent"], live["expired"], live["observed_at"], live["resets_at"],
+                                  live["seconds_to_reset"], live["source"]),
+                                 (2.0, False, "2032-06-14T08:05:00.000Z", "2032-06-21T08:05:00.000Z",
+                                  7 * 86400 - 300, source))
+                posture = doc["posture"]
+                self.assertEqual(posture["used_percent"]["openai"], 2.0)
+                self.assertAlmostEqual(posture["scores"]["openai"], 98 / (168 - 1 / 12))
+                self.assertFalse(posture["gated"]["openai"])
+                self.assertFalse(posture["staleness"]["stale"])
+                self.assertEqual(posture["staleness"]["expired"], {})
+                self.assertEqual(posture["provider"], "openai")
+                self.assertIn("higher remaining quota allowance rate", posture["reason"])
+
     def test_allowance_floor(self):
         meters = posture_meters()
         meters["anthropic.five_hour"]["resets_at"] = "2026-11-28T08:01:00Z"
@@ -384,6 +679,9 @@ class Meters(unittest.TestCase):
 
     def test_reads_do_not_wait_for_the_store_lock(self):
         store = write_state(self.env, posture_meters())
+        now = "2026-11-28T08:00:00Z"
+        scanned = at(now).timestamp()
+        os.utime(store.state_path, (scanned, scanned))
         holder = subprocess.Popen([sys.executable, "-c", (
             "import fcntl, os, sys, time\n"
             "fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)\n"
@@ -398,8 +696,7 @@ class Meters(unittest.TestCase):
                     fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
             finally:
                 os.close(probe)
-            now = "2026-11-28T08:00:00Z"
-            for argv in (("snapshot", "--no-scan"), ("posture", "--no-scan", "--json")):
+            for argv in (("meters", "--json"), ("snapshot", "--no-scan"), ("posture", "--no-scan", "--json")):
                 started = time.monotonic()
                 rc, out, err = run_cli(self.env, "--now", now, *argv)
                 self.assertEqual(rc, 0, err)
@@ -498,15 +795,17 @@ class ProducerRules(unittest.TestCase):
         self.assertNotIn("/home", json.dumps(doc))
 
     def test_expired_meter_carries_only_its_times(self):
+        reset = "2032-06-14T07:00:00Z"
         write_state(self.env, {"anthropic.seven_day": {
-            "used_percent": 50, "window_minutes": 10080, "observed": "2026-11-27T00:00:00Z",
-            "resets_at": "2026-11-28T07:00:00Z", "source": "s"}})
+            "used_percent": 50, "window_minutes": 10080, "observed": "2032-06-13T00:00:00Z",
+            "resets_at": reset, "source": "s"}})
         rows = [{"ts": ts, "tokens": {}, "meters": {"anthropic.seven_day": {
-            "used_percent": used, "observed": ts, "resets_at": 1795849200, "window_minutes": 10080}}}
-            for ts, used in (("2026-11-28T04:00:00Z", 10), ("2026-11-28T06:30:00Z", 30))]
+            "used_percent": used, "observed": ts, "resets_at": int(at(reset).timestamp()),
+            "window_minutes": 10080}}}
+            for ts, used in (("2032-06-14T04:00:00Z", 10), ("2032-06-14T06:30:00Z", 30))]
         with open(calibrate.path_of(self.env.cfg), "w") as stream:
             stream.writelines(json.dumps(r) + "\n" for r in rows)
-        m = build(self.env.cfg, self.now, 60)["meters"][0]
+        m = build(self.env.cfg, at("2032-06-14T08:00:00Z"), 60)["meters"][0]
         self.assertTrue(m["expired"])
         self.assertEqual([m[k] for k in ("used_percent", "seconds_to_reset", "allowance_pct_per_hour",
                                          "burn_pct_per_hour", "exhausts_before_reset")], [None] * 5)
@@ -1016,9 +1315,12 @@ class Agy(unittest.TestCase):
         legacy = [("meters",), ("meters", "--json"), ("meters", "--no-scan"), ("meters", "--no-scan", "--json"),
                   ("meters", "--check"), ("meters", "--check", "--json"), ("meters", "--no-scan", "--check"),
                   ("posture", "--no-scan", "--json"), ("posture", "--no-scan")]
-        before = [run_cli(self.env, "--now", now, *cmd) for cmd in legacy]
-        self.write(AGY_ERROR.format(stamp="1128 01:10:00.000000", left="86h54m42s") + "\n")
-        after = [run_cli(self.env, "--now", now, *cmd) for cmd in legacy]  # the first one scans it in
+        with mock.patch.object(tu, "time", wraps=time) as clock:
+            clock.monotonic.return_value = 100.0
+            tu.scan(self.env.cfg, at(now))
+            before = [run_cli(self.env, "--now", now, *cmd) for cmd in legacy]
+            self.write(AGY_ERROR.format(stamp="1128 01:10:00.000000", left="86h54m42s") + "\n")
+            after = [run_cli(self.env, "--now", now, *cmd) for cmd in legacy]  # meters --check scans it in
         self.assertEqual(after, before)
         state = tu.load_state(tu.Store(self.env.cfg).state_path)
         self.assertIn("google.third_party", state["quota_meters"])
@@ -1181,7 +1483,7 @@ class Serve(unittest.TestCase):
         server = qs.make_server(self.env.cfg, dead, scan_every=0)
         server.server_close()
         self.assertFalse(os.path.exists(dead))
-        plain = os.path.join(self.env.root, "plain")
+        plain = os.path.join(self.base, "plain")
         open(plain, "w").close()
         with self.assertRaisesRegex(RuntimeError, "not a socket"):
             qs.make_server(self.env.cfg, plain, scan_every=0)

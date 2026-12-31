@@ -9,7 +9,8 @@ names the project and worktree).
   token-usage scan                  tail new transcript bytes into the store
   token-usage sessions [--window M] rolling per-session metrics (default 60 min)
   token-usage totals [--day D] [--by project|model|session]
-  token-usage meters                latest provider quota meters seen
+  token-usage meters                read the latest published provider quota meters
+  token-usage refresh-claude        explicitly sample the safe-mode Usage panel
   token-usage posture               provider choice from the quota meters
   token-usage incidents             the tripwire's open and recent incidents
   token-usage paths --json          report config and state paths without scanning
@@ -19,12 +20,13 @@ names the project and worktree).
   token-usage serve --socket PATH [--scan-every S]
                                     snapshot and observe over a Unix socket
 
-Usage reports scan first unless --no-scan is given. Add --json for
+Plain meters reads the store. Other usage reports and meters --check scan
+first unless --no-scan is given. Add --json for
 machine output. snapshot, observe and serve live in quota_service.py.
 
-Counting rules (the 2026-10-13 measurement and tier-drift's collector agree):
+Counting rules:
   Codex  a turn is a token_count event carrying info. Fork rollouts have
-         copied their parent's events verbatim (tier-drift rule 4), so
+         copied their parent's events verbatim, so
          (timestamp, total_tokens, usage) is claimed once across all files,
          parents first. A fork's first session_meta names it; the copied
          parent meta after it does not. An event whose total_tokens equals the
@@ -73,7 +75,7 @@ DEFAULTS = {
         # than this are not stored. It bounds a first scan of a long history.
         "horizon_hours": 48,
         # Turn files older than this many days are pruned. Eight covers a
-        # weekly quota window; a busy day is about 8 MB.
+        # weekly quota window.
         "retain_days": 8,
     },
     "posture": {
@@ -187,6 +189,17 @@ def atomic_write(path, data):
     finally:
         if os.path.exists(name):
             os.unlink(name)
+
+
+def last_scan(state, state_path):
+    """When the last scan completed: state["last_scan"], or for a store written
+    before that key existed, the state file's mtime. None if neither is known."""
+    if "last_scan" in state:
+        return parse_ts(state["last_scan"])
+    try:
+        return datetime.fromtimestamp(os.stat(state_path).st_mtime, timezone.utc)
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def empty_state():
@@ -405,7 +418,7 @@ def read_new_chunks(path, wm):
     this is defence, not a guarantee: an equal-length edit deeper in the
     already-read body goes unseen. A detected rewrite that changes a counted
     record counts the new version beside the old one.
-    Reads in CHUNK pieces so a cold read of a 200 MB rollout stays small.
+    Reads in CHUNK pieces so a cold read of a large rollout stays small.
     """
     with open(path, "rb") as stream:
         st = os.fstat(stream.fileno())
@@ -931,7 +944,7 @@ _PROJECTS = {}
 
 
 def project_of(cwd, cfg):
-    """First path component under projects_root: ~/Projects/chaos/x -> chaos."""
+    """First path component under projects_root: projects/example/branch -> example."""
     if not cwd:
         return "(unknown)"
     root = cfg.get("projects_root", "~/Projects")
@@ -1276,6 +1289,13 @@ def incident_rows(state, now, since, project=None):
     return out
 
 
+def display_meters(state, cfg, now):
+    if "claude_panel" in state:
+        import claude_panel
+        claude_panel.overlay(state, cfg, now)
+    return state["meters"]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="token-usage", description=__doc__.split("\n\n")[0])
     ap.add_argument("--config", help="config file (default: $TOKEN_USAGE_CONFIG or "
@@ -1292,7 +1312,8 @@ def main(argv=None):
     t = sub.add_parser("totals", parents=[common])
     t.add_argument("--day", help="local date YYYY-MM-DD (default today)")
     t.add_argument("--by", choices=("provider", "project", "model", "session"), default="project")
-    m = sub.add_parser("meters", parents=[common])
+    m = sub.add_parser("meters", parents=[common],
+                       description="Read the published meters. --no-scan also permits an older or missing store.")
     m.add_argument("--check", action="store_true", help="check available source formats and require both weekly meters; quiet days reuse saved readings")
     i = sub.add_parser("incidents", parents=[common])
     i.add_argument("--project", help="only this project")
@@ -1300,6 +1321,7 @@ def main(argv=None):
     sub.add_parser("posture", parents=[common])
     p = sub.add_parser("paths", help="print config file and state directory without scanning")
     p.add_argument("--json", action="store_true", required=True, help="print token-usage-paths/1 JSON")
+    sub.add_parser("refresh-claude", help="sample the Claude Usage panel once (10 min cooldown)")
     q = sub.add_parser("snapshot", help="print quota-snapshot/1 JSON")
     q.add_argument("--window", type=int, default=60, help="seat window in minutes (default 60)")
     q.add_argument("--panes", action="store_true", help="look up each session's tmux pane")
@@ -1314,6 +1336,17 @@ def main(argv=None):
     if args.cmd == "paths":
         return report_paths(args.config)
     now = parse_now(args.now)
+    if args.cmd == "refresh-claude":
+        import claude_panel
+        try:
+            if claude_panel.refresh(load_config(args.config)):
+                print("Claude usage panel refreshed")
+                return 0
+            print("Claude usage panel refresh deferred (10 minute cooldown)", file=sys.stderr)
+            return 75
+        except Exception:  # No subprocess output, raw panel or login detail in diagnostics.
+            print("Claude usage panel unavailable", file=sys.stderr)
+            return 1
     if args.cmd in ("snapshot", "observe", "serve"):
         # One module object whether this file runs as a script or is imported.
         sys.modules.setdefault("token_usage", sys.modules[__name__])
@@ -1324,7 +1357,9 @@ def main(argv=None):
         return quota_service.main(args, now)
     try:
         cfg = load_config(args.config)
-        stats = None if args.no_scan else scan(cfg, now)
+        # A freezable worker polling its budget must never become the store writer.
+        read_only = args.no_scan or (args.cmd == "meters" and not args.check)
+        stats = None if read_only else scan(cfg, now)
         if args.cmd == "scan":
             stats = stats or {}
             emit_out(args, stats, " ".join(f"{k}={v}" for k, v in sorted(stats.items())))
@@ -1344,7 +1379,17 @@ def main(argv=None):
             emit_out(args, {"day": day.isoformat(), "by": args.by, "rows": rows},
                      f"{day.isoformat()} (local)\n" + table(rows, total_cols(args.by)))
         elif args.cmd == "meters":
-            saved = load_state(Store(cfg).state_path)
+            state_path = Store(cfg).state_path
+            saved = load_state(state_path)
+            if not args.no_scan and not args.check:
+                last = last_scan(saved, state_path)
+                read_at = now if args.now else datetime.now(timezone.utc)
+                if last is None or not 0 <= (read_at - last).total_seconds() <= 20 * 60:
+                    when = iso(last) if last is not None else "unknown"
+                    print(f"token-usage: last completed scan: {when}; run token-usage scan "
+                          "from the collector or use meters --no-scan for cached data", file=sys.stderr)
+                    return 75
+            display_meters(saved, cfg, now)
             meters = export_meters(saved, cfg)
             if args.check:
                 errors = dict(saved.get("meter_errors", {}))
@@ -1359,9 +1404,12 @@ def main(argv=None):
                     return 1
             emit_out(args, meters, "\n".join(
                 f"{k}: {v['used_percent']:.1f}% used (window {v['window_minutes']} min, "
-                f"observed {v['observed']})" for k, v in sorted(meters.items())) or "(no meters)")
+                f"observed {v['observed']})" +
+                (f" resets {iso(meter_time(v['resets_at']))} (Claude usage panel)"
+                 if v.get("source") == "claude usage panel" else "")
+                for k, v in sorted(meters.items())) or "(no meters)")
         elif args.cmd == "posture":
-            meters = load_state(Store(cfg).state_path)["meters"]
+            meters = display_meters(load_state(Store(cfg).state_path), cfg, now)
             posture = quota_posture(meters, cfg, now)
             def metric(value, places):
                 return "null" if value is None else f"{value:.{places}f}"

@@ -11,7 +11,9 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -96,8 +98,62 @@ retain_days = 100000
 
 
 def setUpModule():
-    os.environ["TZ"] = "America/New_York"
+    # Use the post-2007 New York clock rules even without a system zone database.
+    os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
     time.tzset()
+
+
+class MeterReaders(unittest.TestCase):
+    def test_plain_meters_leaves_a_new_store_absent(self):
+        env = Env()
+        self.addCleanup(env.close)
+        materialise(env.home)
+        self.assertEqual(env.run("meters", "--json"), (75, ""))
+        self.assertEqual(env.json("meters", "--no-scan"), {})
+        self.assertFalse(Path(tu.Store(env.cfg).dir).exists())
+
+    def test_stale_scan_requires_explicit_cached_read(self):
+        env = Env()
+        self.addCleanup(env.close)
+        env.json("--now", DAY_START, "scan")
+        self.assertEqual(env.run("--now", DAY_END, "meters", "--json"), (75, ""))
+        self.assertEqual(env.json("--now", DAY_END, "meters", "--no-scan"), {})
+
+    def test_frozen_meter_reader_allows_writer_to_publish(self):
+        env = Env()
+        self.addCleanup(env.close)
+        materialise(env.home)
+        # Stop the CLI at the state read, which previously ran under the scan lock.
+        child = """
+import os, signal, sys
+import token_usage as tu
+original = tu.load_state
+def stop_before_read(path):
+    print("ready", flush=True)
+    os.kill(os.getpid(), signal.SIGSTOP)
+    return original(path)
+tu.load_state = stop_before_read
+sys.exit(tu.main(sys.argv[1:]))
+"""
+        with subprocess.Popen(
+            [sys.executable, "-c", child, "--config", env.config, "meters", "--json"],
+            cwd=os.path.dirname(tu.__file__), stdout=subprocess.PIPE, text=True,
+        ) as reader:
+            try:
+                self.assertTrue(select.select([reader.stdout], [], [], 10)[0])
+                self.assertEqual(reader.stdout.readline(), "ready\n")
+                _, status = os.waitpid(reader.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                subprocess.run([sys.executable, tu.__file__, "--config", env.config, "scan"],
+                               check=True, timeout=10, stdout=subprocess.DEVNULL)
+                os.kill(reader.pid, signal.SIGCONT)
+                output, _ = reader.communicate(timeout=10)
+                self.assertEqual(reader.returncode, 0)
+                self.assertTrue(json.loads(output))
+                self.assertEqual(json.loads(output), env.json("meters", "--no-scan"))
+            finally:
+                if reader.poll() is None:
+                    reader.kill()
 
 
 class Paths(unittest.TestCase):
@@ -1302,6 +1358,9 @@ class AccountScopeTests(unittest.TestCase):
         self.env = Env()
         self.cfg = tu.merge(self.env.cfg, {"quota": {"account_scopes": {
             "openai": "local-openai", "anthropic": "local-anthropic"}}})
+        # A synthetic weekly window resets two hours before its deadline.
+        self.first_reset = int((self.at(5) + tu.timedelta(hours=2)).timestamp())
+        self.next_reset = int((self.at(5) + tu.timedelta(days=7)).timestamp())
         self.codex = os.path.join(self.env.home, ".codex/sessions/scope.jsonl")
         self.claude = os.path.join(self.env.home, ".claude/session-state/scope.status.json")
         for path in (self.codex, self.claude):
@@ -1311,11 +1370,11 @@ class AccountScopeTests(unittest.TestCase):
         self.env.close()
 
     def at(self, minute):
-        return tu.parse_ts(f"2026-11-14T12:{minute:02d}:00Z")
+        return tu.parse_ts(f"{FIXTURE_DAY}T09:{minute:02d}:00Z")
 
     def observe(self, minute, used=80):
         stamp = tu.iso(self.at(minute))
-        reset = "2026-11-15T12:00:00Z"
+        reset = "2032-06-15T09:00:00Z"
         with open(self.codex, "a") as stream:
             stream.write(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {
                 "type": "token_count", "rate_limits": {
@@ -1337,6 +1396,80 @@ class AccountScopeTests(unittest.TestCase):
         self.assertTrue(all(m["account_scope"] is None for m in initial.values()))
         self.observe(2)
         return self.scan(3)
+
+    def codex_weekly(self, stamp, used, reset, session="weekly", **account):
+        path = os.path.join(os.path.dirname(self.codex), session + ".jsonl")
+        with open(path, "a") as stream:
+            stream.write(json.dumps({"timestamp": stamp, "type": "event_msg", "payload": {
+                "type": "token_count", "rate_limits": {"limit_id": "codex", **account, "primary": {
+                    "used_percent": used, "window_minutes": 10080, "resets_at": reset}}}}) + "\n")
+        return path
+
+    def codex_record(self, stamp, used, reset, **changes):
+        """The whole saved record, so an extra or left-over field fails too."""
+        return {"observed": stamp, "used_percent": used, "window_minutes": 10080, "resets_at": reset,
+                "source": "codex token_count.rate_limits.primary",
+                "plan_type": None, "has_credits": None, "unlimited": None,
+                "account_scope": "local-openai",
+                "account_epoch": self.state["meter_bindings"]["openai"]["epoch"], **changes}
+
+    def codex_early_reset(self):
+        self.scan(1)  # binds the account scope
+        self.codex_weekly("2032-06-14T09:02:00.000Z", 83, self.first_reset, plan_type="pro",
+                          credits={"has_credits": True, "unlimited": False})
+        old = self.scan(3)["openai"]
+        self.assertEqual(old, self.codex_record("2032-06-14T09:02:00.000Z", 83.0, self.first_reset,
+                                                plan_type="pro", has_credits=True, unlimited=False))
+        self.codex_weekly("2032-06-14T09:05:00.000Z", 7, self.next_reset)
+        return old, self.scan(6)["openai"]
+
+    def test_codex_early_reset_replaces_the_whole_reading(self):
+        old, new = self.codex_early_reset()
+        # A lower percentage is accepted, and the old plan flags do not survive.
+        self.assertEqual(new, self.codex_record("2032-06-14T09:05:00.000Z", 7.0, self.next_reset))
+        self.assertEqual(self.state["meters"], {"openai": new})
+        self.assertEqual(new["account_epoch"], old["account_epoch"])
+
+    def test_codex_older_high_reading_scanned_late_is_ignored(self):
+        _, new = self.codex_early_reset()
+        late = self.codex_weekly("2032-06-14T09:04:59.999Z", 87, self.first_reset, session="late")
+        self.assertEqual(self.scan(7), {"openai": new})
+        self.assertIn(late, self.state["files"])  # it was read, not missed
+
+    def test_codex_equal_observation_time_keeps_the_saved_reading(self):
+        # Characterized behaviour, not a stated rule: with equal observation
+        # times the reading saved first stays, whatever its reset says. Times
+        # are compared as stored, in whole milliseconds, so a reading 0.4 ms
+        # newer counts as equal.
+        self.scan(1)
+        self.codex_weekly("2032-06-14T09:05:00.000Z", 83, self.first_reset)
+        saved = self.scan(6)
+        for number, stamp in enumerate(("2032-06-14T09:05:00.000Z", "2032-06-14T09:05:00.000400Z")):
+            with self.subTest(stamp=stamp):
+                other = self.codex_weekly(stamp, 7, self.next_reset, session=f"equal-{number}")
+                self.assertEqual(self.scan(7 + number), saved)
+                self.assertIn(other, self.state["files"])
+        self.assertEqual(saved["openai"], self.codex_record("2032-06-14T09:05:00.000Z", 83.0, self.first_reset))
+        self.codex_weekly("2032-06-14T09:05:00.001Z", 7, self.next_reset)
+        self.assertEqual(self.scan(9)["openai"], self.codex_record("2032-06-14T09:05:00.001Z", 7.0, self.next_reset))
+
+    def test_codex_meters_json_keeps_time_reset_source_and_account_apart(self):
+        old, new = self.codex_early_reset()
+        unbound = self.env.json("meters", "--no-scan")["openai"]  # this config names no account
+        with open(self.env.config, "a") as stream:
+            stream.write('\n[quota.account_scopes]\nopenai = "local-openai"\n')
+        meter = self.env.json("meters", "--no-scan")["openai"]
+        self.assertEqual(meter["observed"], "2032-06-14T09:05:00.000Z")
+        self.assertEqual(meter["resets_at"], self.next_reset)
+        self.assertEqual(meter["source"], "codex token_count.rate_limits.primary")
+        self.assertEqual(meter["used_percent"], 7.0)
+        self.assertEqual(meter["account_scope"], "local-openai")
+        self.assertEqual(meter["account_epoch"], old["account_epoch"])
+        for name in ("plan_type", "has_credits", "unlimited"):
+            self.assertIn(name, meter)  # unknown is an explicit null, not a missing key
+            self.assertIsNone(meter[name])
+        self.assertEqual(meter, new)
+        self.assertEqual(unbound, dict(meter, account_scope=None, account_epoch=None))
 
     def test_binding_is_per_provider_and_preserves_source_time_across_restart(self):
         meters = self.bound()
@@ -1400,11 +1533,13 @@ class AccountScopeTests(unittest.TestCase):
             stream.write('\n[quota.account_scopes]\nopenai = "local-openai"\n'
                          'anthropic = "local-anthropic"\n')
         self.observe(0)
-        initial = self.env.json("--now", tu.iso(self.at(1)), "meters")
+        self.env.json("--now", tu.iso(self.at(1)), "scan")
+        initial = self.env.json("--now", tu.iso(self.at(1) + tu.timedelta(seconds=1)), "meters")
         self.assertEqual(len(initial), 4)
         self.assertTrue(all(m["account_epoch"] is None for m in initial.values()))
         self.observe(2)
-        meters = self.env.json("--now", tu.iso(self.at(3)), "meters")
+        self.env.json("--now", tu.iso(self.at(3)), "scan")
+        meters = self.env.json("--now", tu.iso(self.at(3) + tu.timedelta(seconds=1)), "meters")
         self.assertEqual(len(meters), 4)
         for name, meter in meters.items():
             self.assertEqual(meter["account_scope"], "local-" + name.split(".")[0])
