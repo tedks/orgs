@@ -60,7 +60,8 @@ def U(name):
 
 
 def setUpModule():
-    os.environ["TZ"] = "America/New_York"
+    # Use the post-2007 New York clock rules even without a system zone database.
+    os.environ["TZ"] = "EST5EDT,M3.2.0,M11.1.0"
     time.tzset()
 
 
@@ -267,7 +268,8 @@ class SocketResolution(unittest.TestCase):
     """Resolve explicit pins, a live active server, then configured fallbacks."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # Keep Unix socket paths short even with deeply nested build directories.
+        self.tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(self.tmp.cleanup)
         self.config = os.path.join(self.tmp.name, "agent-skills/config.toml")
         env = {k: v for k, v in os.environ.items()
@@ -304,8 +306,8 @@ class SocketResolution(unittest.TestCase):
         self.assertEqual(self.socket(), "default")
 
     def test_target_keys_accept_session_window_names(self):
-        tw.settings({"tripwire": {"interface_target": "dotfiles:0", "default_target": "dotfiles:0",
-                                   "projects": {"dotfiles": {"target": "dotfiles:0"}}}})
+        tw.settings({"tripwire": {"interface_target": "example:0", "default_target": "example:0",
+                                   "projects": {"example": {"target": "example:0"}}}})
 
     def test_follows_skills_then_overrides(self):
         self.skills('[tmux]\nsocket = "personal"\n')
@@ -516,7 +518,7 @@ class Validation(unittest.TestCase):
                     {"providers": {"openai": {"turns_per_hr": 5}}}, {"providers": {"openai": 3}},
                     {"providers": []}, {"projects": "x"}, {"turns_per_hr": 5},
                     {"recover_ratio": float("nan")}, {"avg_context": float("inf")},
-                    {"interface_pane": "dotfiles:0"}, {"default_pane": "321"},
+                    {"interface_pane": "example:0"}, {"default_pane": "321"},
                     {"interface_target": 0}, {"default_target": "missing-colon"},
                     {"projects": {"x": {"pane": "%1 "}}}, {"interface_pane": 0}, {"default_pane": False},
                     {"projects": {"x": {"target": "%1"}}},
@@ -791,29 +793,29 @@ class Lifecycle(unittest.TestCase):
 
 class Ownership(unittest.TestCase):
     def test_target_resolves_to_the_unique_pane(self):
-        cfg = {"tmux_socket": "test", "projects": {"dotfiles": {"target": "dotfiles:0", "pane": "%9"}},
+        cfg = {"tmux_socket": "test", "projects": {"example": {"target": "example:0", "pane": "%9"}},
                "default_target": "fallback:0", "default_pane": "%8"}
-        output = "dotfiles\t0\tmain\t%5\n"
+        output = "example\t0\tmain\t%5\n"
         with mock.patch.object(tw, "tmux", return_value=output) as run:
-            self.assertEqual(tw.owner_pane(cfg, "dotfiles"), "%5")
-        run.assert_called_once_with(cfg, "list-panes", "-t", "=dotfiles:=0", "-F",
+            self.assertEqual(tw.owner_pane(cfg, "example"), "%5")
+        run.assert_called_once_with(cfg, "list-panes", "-t", "=example:=0", "-F",
                                     "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}")
 
     def test_unresolved_target_is_unowned_without_fallback(self):
-        cfg = {"tmux_socket": "test", "projects": {"dotfiles": {"target": "missing:0", "pane": "%9"}},
+        cfg = {"tmux_socket": "test", "projects": {"example": {"target": "missing:0", "pane": "%9"}},
                "default_target": "fallback:0", "default_pane": "%8"}
         with mock.patch.object(tw, "tmux", return_value=""):
-            self.assertIsNone(tw.owner_pane(cfg, "dotfiles"))
+            self.assertIsNone(tw.owner_pane(cfg, "example"))
         output = "missing\t0\tmain\t%4\nmissing\t0\tmain\t%5\n"
         with mock.patch.object(tw, "tmux", return_value=output):
             self.assertIsNone(tw.owner_pane({"tmux_socket": "test", "projects": {"x": {"target": "x:0"}}}, "x"))
 
     def test_unresolved_target_suppresses_before_send(self):
-        incident = {"delivery": "ready", "owner": "%5", "session": "s", "project": "dotfiles",
-                    "model": "gpt-6-sol", "phase": "breach", "pane": "%5", "cwd": "dotfiles",
+        incident = {"delivery": "ready", "owner": "%5", "session": "s", "project": "example",
+                    "model": "gpt-6-sol", "phase": "breach", "pane": "%5", "cwd": "example",
                     "detail": "turns", "condition": "turns"}
         state = {"incidents": {"s|turns": incident}}
-        cfg = {"tmux_socket": "test", "projects": {"dotfiles": {"target": "dotfiles:0"}}}
+        cfg = {"tmux_socket": "test", "projects": {"example": {"target": "example:0"}}}
         with mock.patch.object(tw, "tmux", return_value=""), \
                 mock.patch.object(tw, "send") as send:
             tw.deliver(state, cfg, T0, lambda _line: None, lambda: None, panes={"s": "%5"},
@@ -837,7 +839,7 @@ class Ownership(unittest.TestCase):
 @unittest.skipUnless(shutil.which("tmux"), "tmux required")
 class TargetResolutionIntegration(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="tripwire-target-test-")
+        self.tmp = tempfile.TemporaryDirectory(prefix="tripwire-target-test-", dir="/tmp")
         self.addCleanup(self.tmp.cleanup)
         self.socket = os.path.join(self.tmp.name, "tmux.sock")
         self.env = {key: value for key, value in os.environ.items()
@@ -1134,7 +1136,7 @@ class ProjectGlobs(unittest.TestCase):
 
     def test_no_match_is_unowned(self):
         cfg = {"projects": {"demo-speech-*": {"pane": "%1"}}, "default_pane": ""}
-        self.assertIsNone(tw.owner_pane(cfg, "dotfiles"))
+        self.assertIsNone(tw.owner_pane(cfg, "example"))
 
     def test_glob_falls_back_through_default_pane(self):
         cfg = {"projects": {"demo-speech-*": {}}, "default_pane": "%9"}

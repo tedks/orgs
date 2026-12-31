@@ -10,15 +10,20 @@ token-usage sessions              # rolling 60-minute metrics per session
 token-usage sessions --window 30 --project demo --json
 token-usage totals --by model     # today (local), per provider and model
 token-usage totals --day 2032-06-14 --by project
-token-usage meters                # latest provider quota meters seen
+token-usage meters                # read published quota meters
+token-usage refresh-claude        # explicit opt-in panel refresh
 token-usage meters --check        # fail with a named provider/source reason on unreadable weekly meters
-token-usage incidents --project dotfiles --since 2026-10-22T00:00:00Z
+token-usage incidents --project demo --since 2032-06-14T00:00:00Z
 token-usage posture               # one-line provider choice and meter evidence
 token-usage posture --no-scan --json # same decision object read by harness-control get_usage
 token-usage paths --json           # config file and state directory, no store access
 ```
 
-The usage reports above first tail new bytes into the store (`--no-scan` skips that).
+Plain `meters` reads the published store without taking the collector lock.
+It exits 75 if the last completed scan is missing, over 20 minutes old or
+in the future. Run `scan` from the collector or use `meters --no-scan` to
+accept a cached or absent store. Other usage reports and `meters --check`
+scan first unless `--no-scan` is given.
 Provider meter source errors persist until a valid reading for that provider is
 captured. `meters --check --no-scan` checks those saved errors as well as the
 stored weekly readings. An empty Claude `rate_limits` object is a normal
@@ -26,7 +31,7 @@ no-reading snapshot and does not create a source error; a populated but invalid
 object does.
 State lives in `${XDG_STATE_HOME:-~/.local/state}/token-usage/`: per-file
 watermarks in `state.json` and one keyed record per turn in
-`turns/<UTC date>.jsonl` (8 days kept, about 8 MB per busy day). Config is
+`turns/<UTC date>.jsonl` (8 days kept). Config is
 optional, at `${XDG_CONFIG_HOME:-~/.config}/token-usage/config.toml` or
 `$TOKEN_USAGE_CONFIG`; the defaults are at the top of `token_usage.py`.
 
@@ -85,6 +90,25 @@ upgraded harness produces a meter. The updater job runs this check after a
 Claude Code or Codex CLI pin change and prints the result. A tripwire tick
 records a failing check immediately in `tripwire.log`; the next daily digest
 includes one line with the number of failed ticks and latest named reason.
+
+## Separate weekly Claude readings
+
+Only `token-usage refresh-claude` samples the native Usage panel. It requires
+a supported subscription login and launches a short-lived safe-mode client
+on a private socket. It checks the selected built-in command before sending
+Enter. Never submit a panel command to an existing agent. The optional
+schedule belongs to the install layer. Success returns 0, an unavailable
+panel returns 1 and the ten-minute cooldown returns 75 even after a failed
+attempt. No panel text or login contents are stored.
+
+The all-models and Fable rows supply `anthropic.seven_day` and
+`anthropic.seven_day.model.fable`. Each has its own reset. Ambiguous dates,
+a changed login or account binding, an expired window or a sample aged
+20 minutes invalidate the pair. Check the source `claude usage panel` on
+each reading. An absent reading is unknown. A newer independent reading,
+a different live reset minute or a newer full-limit statusline wins over
+the panel. Display and posture use the overlay without overwriting scanner
+history or advancing scan time. Calibration and tripwire retain their inputs.
 
 ## Local quota observation identity
 
@@ -474,7 +498,7 @@ no active server.
 
 Stable target keys are `interface_target`, `default_target`, and
 `[tripwire.projects.NAME].target`, each written as `session:window` (for
-example, `dotfiles:0`). Tripwire resolves the exact session and window through
+example, `example:0`). Tripwire resolves the exact session and window through
 `list-panes` on the resolved socket. The target is an ownership/liveness gate;
 it never selects the push destination. The alert stays on the offending
 session's own pane, which need not equal the configured target. A target that

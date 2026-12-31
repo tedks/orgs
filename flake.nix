@@ -14,6 +14,29 @@
       pythonPackages = pkgs.python312Packages;
       mcp = pythonPackages.mcp;
       packageVersion = (builtins.fromTOML (builtins.readFile ./harness-control/pyproject.toml)).project.version;
+      # The three commands share the usage modules and the quota contract.
+      # Keep fixtures, tests and the rest of the checkout out of the runtime.
+      usageSource = lib.fileset.toSource {
+        root = ./skills/_shared/usage;
+        fileset = lib.fileset.unions [
+          ./skills/_shared/usage/calibrate.py
+          ./skills/_shared/usage/claude_panel.py
+          ./skills/_shared/usage/quota_contract.py
+          ./skills/_shared/usage/quota_service.py
+          ./skills/_shared/usage/token_usage.py
+          ./skills/_shared/usage/tripwire.py
+        ];
+      };
+      usageCommand = name: entry: pkgs.writeShellScriptBin name ''
+        # Leave PATH and machine configuration intact for external tools.
+        export PYTHONTZPATH="''${PYTHONTZPATH-${pkgs.tzdata}/share/zoneinfo}"
+        exec ${python}/bin/python3 -E -s -B ${usageSource}/${entry} "$@"
+      '';
+      usagePackages = {
+        token-usage = usageCommand "token-usage" "token_usage.py";
+        token-tripwire = usageCommand "token-tripwire" "tripwire.py";
+        token-calibrate = usageCommand "token-calibrate" "calibrate.py";
+      };
       runtimeSkillsFiles = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
@@ -79,7 +102,7 @@
     assert lib.versionAtLeast mcp.version "1.2.0";
     assert lib.versionOlder mcp.version "2";
     {
-      packages.${system} = {
+      packages.${system} = usagePackages // {
         harness-control = harnessControl;
         default = harnessControl;
       };
@@ -98,6 +121,41 @@
       };
 
       checks.${system} = {
+        usage-commands = pkgs.runCommand "usage-commands" {
+          nativeBuildInputs = builtins.attrValues usagePackages;
+        } ''
+          export HOME="$TMPDIR/home"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_STATE_HOME="$HOME/state"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+          cd "$HOME"
+          token-usage paths --json > paths.json
+          token-usage snapshot --no-scan > snapshot.json
+          token-usage meters --no-scan --json > meters.json
+          token-tripwire status --json > tripwire.json
+          token-calibrate report --json > calibration.json
+          ${python}/bin/python3 -I - <<'PY'
+          import json
+          from pathlib import Path
+          def read(name):
+              return json.loads(Path(name + ".json").read_bytes())
+          assert read("paths")["state_dir"] == str(Path.home() / "state/token-usage")
+          assert read("snapshot")["schema"] == "quota-snapshot/1"
+          assert read("meters") == {}
+          assert read("tripwire")["incidents"] == {}
+          assert read("calibration")["samples"] == 0
+          PY
+          # Force the lazy panel import on a cached read without invoking a client.
+          export TOKEN_USAGE_CONFIG="$HOME/custom.toml"
+          printf '[paths]\nstate_dir = "%s"\n' "$HOME/custom" > "$TOKEN_USAGE_CONFIG"
+          token-usage paths --json > custom.json
+          grep -F "$HOME/custom" custom.json > /dev/null
+          mkdir -m 700 custom
+          printf '%s\n' '{"schema":2,"files":{},"seen_codex":{},"seen_claude":{},"meters":{},"claude_panel":{}}' > custom/state.json
+          token-usage meters --no-scan --json > cached.json
+          cmp meters.json cached.json
+          touch "$out"
+        '';
+
         harness-control-unit = pkgs.runCommand "harness-control-unit" {
           nativeBuildInputs = [ runtimePython ];
         } ''

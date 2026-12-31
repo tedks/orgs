@@ -91,7 +91,7 @@ POSTURE_INPUTS = ("anthropic.five_hour", "anthropic.seven_day", "openai")
 # even a well-formed one is not echoed.
 NATIVE_SOURCES = frozenset((
     "codex token_count.rate_limits.primary", "codex token_count.rate_limits.secondary",
-    "claude statusline rate_limits", "agy cli.log quota error",
+    "claude statusline rate_limits", "claude usage panel", "agy cli.log quota error",
 ))
 KNOWN_OBSERVERS = frozenset(("linux-scrape.claude", "linux-scrape.codex"))
 SOURCE_OBSERVATION = "observation"
@@ -468,17 +468,6 @@ def host_name():
     return name if re.match(r"[A-Za-z0-9]", name) else "localhost"
 
 
-def last_scan(state, state_path):
-    """When the last scan completed: state["last_scan"], or for a store written
-    before that key existed, the state file's mtime. None if neither is known."""
-    if "last_scan" in state:
-        return tu.parse_ts(state["last_scan"])
-    try:
-        return datetime.fromtimestamp(os.stat(state_path).st_mtime, timezone.utc)
-    except (OSError, OverflowError, ValueError):
-        return None
-
-
 def build_posture(state, cfg, now, errors, skipped=()):
     """quota_posture over the saved readings, or null with a fixed reason.
 
@@ -524,12 +513,13 @@ def build_snapshot(cfg, now, window_min=60, panes=None, scanned=True, errors=Non
         put_error(errors, "posture", R_STATE)
     age = None
     if state is not None:
-        last = last_scan(state, store.state_path)
+        last = tu.last_scan(state, store.state_path)
         if last is not None:
             age = max(0, int((now - last).total_seconds()))
     meters = []
     posture = None
     if state is not None:
+        tu.display_meters(state, cfg, now)
         saved_errors = state.get("meter_errors", {})
         if not isinstance(saved_errors, dict):
             put_error(errors, "meters.sources", R_SOURCE)
@@ -652,7 +642,7 @@ def observe(cfg, doc, now, lock_timeout=120):
         elif "last_scan" not in state:
             # An older store dates its last scan by the file's mtime, which
             # this write would move: pin that time before writing.
-            prior = last_scan(state, store.state_path)
+            prior = tu.last_scan(state, store.state_path)
             if prior is not None:
                 state["last_scan"] = tu.iso(prior)
         tu.update_meter_bindings(state, cfg, now)

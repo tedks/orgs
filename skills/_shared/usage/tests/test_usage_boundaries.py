@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for the migration freeze, installed layout, and live CLI contracts."""
+"""Check the audited runtime files, command layout and CLI contracts."""
 import ast
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -16,7 +16,7 @@ from test_token_usage import Env, tu
 HERE = Path(__file__).absolute().parent
 USAGE = HERE.parent
 ROOT = USAGE.parents[2]
-PROGRAMS = {"calibrate.py", "quota_contract.py", "quota_service.py", "token_usage.py", "tripwire.py"}
+PROGRAMS = {"calibrate.py", "claude_panel.py", "quota_contract.py", "quota_service.py", "token_usage.py", "tripwire.py"}
 
 
 def posture_reader():
@@ -32,7 +32,7 @@ def posture_reader():
 
 
 class Boundaries(unittest.TestCase):
-    def test_program_files_match_the_import_pins(self):
+    def test_program_files_match_the_audited_pins(self):
         # Regenerate from the approved source with sha256sum on PROGRAMS.
         pins = [line.split() for line in (HERE / "program-files.sha256").read_text().splitlines()]
         self.assertCountEqual([name for _, name in pins], PROGRAMS)

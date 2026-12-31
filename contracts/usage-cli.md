@@ -1,8 +1,5 @@
 # Contract: usage-cli v1
 
-Effective when the import (M2) merges; until then the dotfiles copy is the
-only implementation and this is its description.
-
 - **Owner:** Orgs, usage implementation (`skills/_shared/usage/`).
   **Consumers (ack list):** Orgs `usage` skill, `harness-control`
   `get_usage`, quota-reset monitor; dotfiles installers, cron row, serve
@@ -11,16 +8,16 @@ only implementation and this is its description.
   `~/.bin/<name>`, each with a top-level `--config FILE` before the
   subcommand:
   - `token-usage`: `scan`, `sessions`, `totals`, `meters`, `incidents`,
-    `posture`, `paths`, and the quota subcommands `snapshot`, `observe`,
+    `posture`, `paths`, `refresh-claude`, and the quota subcommands `snapshot`, `observe`,
     `serve`.
   - `token-tripwire`: `tick`, `replay`, `status`.
   - `token-calibrate`: `sample`, `report`.
 
   The normative definition of every subcommand's flags, text output, JSON
-  shape and exit codes is `skills/_shared/usage/README.md` at the import
-  commit. The quota subcommands and the `serve` socket protocol are defined
+  shape and exit codes is `skills/_shared/usage/README.md` at the packaged
+  revision. The quota subcommands and the `serve` socket protocol are defined
   by the frontend repository's `docs/specs/quota-service.md` and
-  `contract.py` at the revision the import pull request records; the pinned
+  `contract.py` at the vendored revision; the pinned
   digest covers the vendored `quota_contract.py` alone, and the copied tests
   and fixtures come from that same revision. The shapes consumers depend on
   today, with the consumer's own check as the normative test of each:
@@ -68,19 +65,17 @@ only implementation and this is its description.
     `state_dir`, as it does today; `install-quota-service` keeps its
     comparison note; neither places a new requirement on `config`. `paths` reads only
     the config file and creates nothing.
-- **Behavioral invariants:** while both copies exist their program files
-  are byte-identical and frozen, so a command given the same arguments,
-  environment, config and store behaves identically on either. Reads with
-  `--no-scan` do not scan. Output carries counts, identifiers, times and, for
-  `paths`, filesystem paths; never message content. Python 3.11 or later,
-  standard library only.
+- **Behavioral invariants.** The packaged commands preserve the existing
+  arguments, output, exit status, default paths and local store. Plain
+  `meters` is a read-only operation. It exits 75 if scan completion is
+  unknown, in the future or over 20 minutes old. `meters --no-scan` permits
+  cached or missing data. `meters --check` scans unless given `--no-scan`.
+  `refresh-claude` exits 0 on success, 75 during cooldown and 1 on failure.
+  No reports contain message content.
 - **Failure semantics:** a consumer treats a nonzero exit, unparsable output
   or an unknown schema as "usage unavailable", never as zero usage or a
   fresh store. `paths` with a config file that exists but cannot be read or
   parsed exits 1 with the reason on stderr and prints nothing on stdout.
-  Exit 127 from an installed name means the selected copy cannot be run:
-  the selector names a missing directory or a missing or non-executable
-  entry point. A missing `python3` gives the same status.
 - **Intentionally unspecified:** the store's layout and formats; module
   names, functions and import paths; log wording; and, for versions after
   the migration completes, text-mode column widths and JSON key order.
@@ -90,13 +85,7 @@ only implementation and this is its description.
   proposed against this contract, acknowledged by every consumer on the ack
   list, and the provider fixes all call sites. Adding a subcommand, an
   optional flag, or a key to a shape not marked closed is not breaking.
-- **Boundary tests:** in Orgs, from M2: the digest-pin test for the five
-  program files; a consumer-driven test that runs the
-  real `posture --no-scan --json` and `meters --check --json` on the
-  synthetic store and feeds them to `harness-control`'s posture validator
-  and the quota-reset monitor's parser; `skills/usage/scripts/test-usage.sh`
-  for the skill's calls; a `paths` test for each precedence and failure
-  case; the vendored quota suites. In dotfiles: the installer tests and the
-  proxy tests of the layout contract.
-- **Interpretation register:** the Interpretations Log of
-  `docs/specs/usage-tooling-migration.md`.
+- **Boundary tests.** The usage suites verify runtime digests and pass real
+  CLI output from a synthetic store to the harness posture validator and
+  quota-reset monitor. The package check runs the three executable names.
+  See [usage package layout](usage-install-layout.md).
